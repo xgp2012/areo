@@ -96,12 +96,6 @@ const submit = () => {
                             {{ form.processing ? '正在验证…' : '登录' }}
                         </button>
                     </form>
-
-                    <div class="auth-hint">
-                        <p class="label">演示账户</p>
-                        <p class="data">admin@aero.test / password</p>
-                        <p class="data">user@aero.test / password</p>
-                    </div>
                 </div>
             </div>
         </div>
@@ -286,24 +280,6 @@ const submit = () => {
     margin-top: 0.35rem;
     width: 100%;
     padding-block: 0.65rem;
-}
-
-.auth-hint {
-    margin-top: 1.9rem;
-    padding-top: 1.1rem;
-    border-top: 1px dashed var(--line-strong);
-    display: flex;
-    flex-direction: column;
-    gap: 0.2rem;
-}
-
-.auth-hint .label {
-    margin-bottom: 0.3rem;
-}
-
-.auth-hint .data {
-    font-size: 0.75rem;
-    color: var(--color-muted);
 }
 
 @media (max-width: 860px) {

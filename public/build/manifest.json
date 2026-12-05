@@ -120,7 +120,7 @@
     "src": "node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-vietnamese-500-normal.woff2"
   },
   "resources/css/app.css": {
-    "file": "assets/app-DiXZ-jYs.css",
+    "file": "assets/app-CRWfWsFP.css",
     "name": "app",
     "names": [
       "app.css"
@@ -129,13 +129,13 @@
     "isEntry": true
   },
   "resources/js/app.js": {
-    "file": "assets/app-B9T8bzog.js",
+    "file": "assets/app-PF9FGaB1.js",
     "name": "app",
     "src": "resources/js/app.js",
     "isEntry": true,
     "css": [
-      "assets/app-C8bJIOsW.css",
-      "assets/app-DiXZ-jYs.css"
+      "assets/app-CjJ83Rv3.css",
+      "assets/app-CRWfWsFP.css"
     ],
     "assets": [
       "assets/inter-cyrillic-ext-wght-normal-BOeWTOD4.woff2",
