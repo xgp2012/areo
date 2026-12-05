@@ -247,7 +247,7 @@ config/inertia.php                页面目录的真实大小写（见 §13.3）
 
 ## 5. 数据模型
 
-**19 张表** + Laravel 自己的 `migrations` 记录表（**11 个迁移文件**）。
+**19 张表** + Laravel 自己的 `migrations` 记录表（**12 个迁移文件**）。
 `users` 在 `0001_01_01_*` 里，业务表在 `create_panel_tables` 里，
 节点接入那几张表（`node_plan` / `node_provision_tokens` / `nodes.last_seen_at`）
 在第二个业务迁移 `2026_02_01_000000_add_node_provisioning_tables` 里，
@@ -305,6 +305,8 @@ node_provision_tokens  一次性安装令牌，兑换后写 used_at 并指向新
 | `country_code` | 2 位，首页统计国家数用它去重 |
 | `password` | **节点上报密钥**，不是用户密码；创建时自动生成 40 位随机串 |
 | `load` | 0–100 的负载值，`health()` 据此分三档：>=85 拥塞 / >=60 繁忙 / 其它通畅 |
+| `traffic_cap_gb` | 流量上限（GB），`0` = 不限量。**已真正生效**，见 §10.14 |
+| `traffic_used_bytes` | 该节点累计已转发字节，由流量上报原子累加（冗余计数器，见 §10.14） |
 | `rate` | 倍率（100 = 1.0x） |
 | `last_seen_at` | agent 每次拉账户列表时由面板写入；`isOnline()` = 3 分钟内有心跳 |
 | `protocol` | `shadowsocks`（默认）/ `vless-reality` / `vless-ws`，决定生成哪个 inbound，见 §10.9 |
@@ -1481,13 +1483,38 @@ URL 里另带 `sha1(email)`，改邮箱就让旧链接作废。点开即验证�
 阈值全在 `config/panel.php` 的 `node.offline_*` 与 `notify.*`，可用 `PANEL_NOTIFY_*`
 环境变量覆盖。两个命令都支持 `--dry-run`，先看统计再开真发。
 
+### 10.14 节点流量上限与 agent 自停
+
+**流量上限**（`nodes.traffic_cap_gb`）从第一版就在，但一直没人读——运营者以为设了
+上限就会停机，实际照跑，月底账单照收。现在真正接上：
+
+1. 上报时把这一批的字节**原子累加**到 `nodes.traffic_used_bytes`（同一事务里，
+   重放不加）。
+2. `Node::isOverCap()`：`cap > 0 && used >= cap * 1024^3`。`cap = 0` 是不限量，
+   不能当成"已经超了"。
+3. **订阅侧**：`SubscriptionLinkBuilder::eligibleNodes()` 用一条 SQL 把超限节点滤掉
+   （`traffic_used_bytes < traffic_cap_gb * 1073741824`），不加载整张节点表。
+4. **下发侧**：`NodeUserDirectory::eligibleUsers()` 对超限节点返回**空账户表**。
+
+> 为什么第 4 条必须做：只从订阅里摘掉不够——已经连上的客户端不会自己断开。
+> 节点拿到空账户表并重载配置之后，它们才会被真正踢下线。
+
+为什么不每次 `SUM(traffic_logs)`：那是按 `node_id` 扫一张只会变大的流水表，而订阅
+接口是客户端每 12 小时轮询一次的高频路径。冗余计数器让判断变成 O(1)，代价是
+计数器与流水可能不同步（迁移里回填过一次；之后只增不改）。
+
+**agent 自停**：节点被删或停用后，agent 会收到 401/403。连续 5 次（约 5 分钟）后
+它自己 `systemctl disable --now aero-node` 并退出，日志里说明原因。继续无限重试只会
+每分钟打一次 401，把面板日志刷满、也把本机 CPU 白烧。计数存在
+`/etc/aero-node/auth-failures`，任何一次成功（200/304）都会清零。
+
 ---
 
 ## 11. 测试
 
 ### 11.1 现状
 
-**342 个用例 / 1755 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；此后新增的用例只跑过 SQLite）。
+**349 个用例 / 1783 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；此后新增的用例只跑过 SQLite）。
 
 ```bash
 php artisan test --compact          # 全量
@@ -1507,6 +1534,7 @@ vendor/bin/phpunit tests/Feature/PanelFlowTest.php
 | `Feature/TrafficIdempotencyTest.php` | 6 | 同一个 `report_id` 只计一次、不同 id 各自计量、不带 id 仍计量、回执记下实际字节与账户数、同 id 不同 payload 以第一次为准、回执按节点隔离 |
 | `Feature/NotificationTest.php` | 14 | 未配 SMTP 时两条命令都空跑、到期提醒只发一次、续费后能重新提醒（拨到新周期末尾才发）、远离到期与停用/已过期账户被跳过、流量 90% 提醒、`traffic_limit = 0` 不提醒、多个掉线节点合成一封邮件、6 小时内不重复告警、健康节点不告警、告警发到配置地址、停用节点不告警 |
 | `Feature/RefundAndReferralTest.php` | 11 | 退款进余额并留痕、不能重复退、未支付不能退、退款后不能改回 paid、非管理员 403、退款后不再是当前套餐；邀请返现按比例进余额、同一订单只发一次、比例为 0 不发、自己推荐自己不返、无推荐人不返 |
+| `Feature/NodeTrafficCapTest.php` | 7 | 上报累加节点计数器、重放不累加、超限节点不进订阅、超限节点拿到空账户表、未超限仍正常下发、`cap = 0` 不限量、后台展示已用与百分比 |
 | `Feature/InstallerTest.php` | 18 | 安装器校验、指纹、锁、CSRF、版本下限、环境未就绪拒绝提交 |
 | `Feature/AdminFormsTest.php` | 14 | 后台改用户不清空未提交字段、搜索通配符与长度、金额上限、`activePlanName` 过期判定 |
 | `Feature/InstallerHardeningTest.php` | 14 | 令牌不被陌生人覆盖、可见的 `site_url`、半装识别与重建、打包校验失败即非零退出、发布包排除表、切库后重建缓存驱动 |
@@ -1814,7 +1842,8 @@ vendor/bin/pint --format agent
 | 节点自报地址 | 取请求 IP，容器/NAT/CDN 后面可能上报私网地址；用 `NODE_HOST=…` 覆盖，后台会给内网地址打标记 |
 | 节点端外网依赖 | 安装脚本要能访问 Xray 的下载源。GitHub 不通时用 `PANEL_XRAY_*`（见 `.env.example`）指向镜像，或用 `XRAY_VERSION` + `XRAY_DOWNLOAD_BASE` 环境变量覆盖 |
 | 节点健康 | 只有 `last_seen_at` 心跳 + **掉线邮件告警**（`panel:alert-offline`，需 cron）。**没有** CPU / 连接数 / 延迟采集，也没有"节点负载过高"告警 |
-| 节点删除 | 删掉节点行后，那台机器上的 agent 会持续 401/403 并无限重试，**不会自停**；要手动 `systemctl disable --now aero-node` |
+| 套餐权益 | `device_limit` / `speed_limit_mbps` **只展示，节点端不强制**。Xray 没有按用户限速/限设备的原生能力，要做得上 tc / nftables 或改内核，属于节点侧工程 |
+| 节点删除 | 删掉节点行后，agent 会收到 401/403；**连续 5 次（约 5 分钟）后自停并禁用自己**，不用再手动 `systemctl disable`。想彻底清理仍需上机删 `/etc/aero-node` |
 | 一台机器多节点 | **不支持**：`/etc/aero-node`、`aero-node.service`、Xray 的 10085 端口都是单实例的 |
 | 更新的回滚 | 后台有「回滚到上一版」（用最近一份备份），但**只回代码**：数据库结构不回退，新版本新增的文件也不会被删 |
 | 更新的完整性 | 只校验 **SHA-256**（清单里给）。没有签名验证，所以更新源被拿下就等于能推任意代码——更新源必须是你自己的机器 |
@@ -1873,6 +1902,7 @@ vendor/bin/pint --format agent
 | 到期 / 流量提醒 | `app/Console/Commands/NotifyExpiring.php` + `app/Mail/AccountReminder.php`，见 §10.13 |
 | 掉线告警 | `app/Console/Commands/AlertOfflineNodes.php` + `app/Mail/NodeOfflineAlert.php`，见 §10.13 |
 | 退款 / 邀请返现 | `Admin\OrderController::refund()` + `PlanActivation::rewardReferrer()`，见 §10.12 |
+| 节点流量上限 | `Node::isOverCap()` + `SubscriptionLinkBuilder` + `NodeUserDirectory`，见 §10.14 |
 | 定时调度 | `routes/console.php`（两条可选任务） |
 | 版本号与更新源 | `config/panel.php` 的 `version` / `update`，见 §10.6 |
 | Inertia 页面目录 | `config/inertia.php`（`resources/js/Pages` 的大小写，见 §13.3） |

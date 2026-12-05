@@ -61,6 +61,15 @@ final class NodeUserDirectory
      */
     private function eligibleUsers(Node $node): array
     {
+        /*
+         * 节点用满流量上限后不再下发任何账户：这是"停机"真正落地的地方。
+         * 只从订阅链接里摘掉不够——已经连上的客户端不会自己断开，而节点拿到
+         * 空账户列表并重载配置之后，它们就会被断开。
+         */
+        if ($node->isOverCap()) {
+            return [];
+        }
+
         $planIds = $node->plans()->pluck('plans.id')->all();
 
         $users = User::query()

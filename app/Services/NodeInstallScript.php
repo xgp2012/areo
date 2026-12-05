@@ -274,6 +274,7 @@ set -uo pipefail
 
 XRAY_CONFIG=/usr/local/etc/xray/config.json
 REVISION_FILE=/etc/aero-node/users.revision
+AUTH_FAIL_FILE=/etc/aero-node/auth-failures
 SPOOL_FILE=/etc/aero-node/spool.tsv
 SYNC_INTERVAL="${SYNC_INTERVAL:-60}"
 
@@ -308,13 +309,34 @@ apply_config() {
     case "$code" in
         304)
             rm -f "$body"
+            rm -f "$AUTH_FAIL_FILE"
             ensure_running
             return 0
             ;;
-        200) ;;
+        200) rm -f "$AUTH_FAIL_FILE" ;;
         000)
             rm -f "$body"
             log "无法连接面板"
+            ensure_running
+            return 1
+            ;;
+        401|403)
+            rm -f "$body"
+            # 密钥失效通常意味着这个节点在面板上被删了或停用了。继续无限重试只会
+            # 每分钟打一次 401，把面板日志刷满、也把本机 CPU 白烧。
+            # 连续失败 5 次（约 5 分钟）就停掉自己，等人来处理。
+            failures=$(cat "$AUTH_FAIL_FILE" 2>/dev/null || echo 0)
+            failures=$((failures + 1))
+            printf '%s' "$failures" > "$AUTH_FAIL_FILE"
+
+            if [ "$failures" -ge 5 ]; then
+                log "面板连续 ${failures} 次拒绝本节点（HTTP ${code}）：可能已在面板上被删除或停用。"
+                log "agent 停止并禁用，重新安装请再执行一次面板给出的安装命令。"
+                systemctl disable --now aero-node >/dev/null 2>&1 || true
+                exit 0
+            fi
+
+            log "面板拒绝本节点（HTTP ${code}，第 ${failures}/5 次）"
             ensure_running
             return 1
             ;;

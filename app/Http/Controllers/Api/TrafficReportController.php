@@ -147,6 +147,15 @@ class TrafficReportController extends Controller
                     ->where('report_id', $reportId)
                     ->update(['bytes' => $bytes, 'accounts' => $accepted]);
             }
+
+            /*
+             * 节点的已用流量计数器。`nodes.traffic_cap_gb` 之前一直没人读，
+             * 运营者以为设了上限就会停，其实照跑。有了这个计数器，订阅接口才能
+             * 在 O(1) 里判断要不要把这个节点发出去。
+             */
+            if ($bytes > 0) {
+                Node::query()->whereKey($node->id)->increment('traffic_used_bytes', $bytes);
+            }
         });
 
         if ($duplicate) {

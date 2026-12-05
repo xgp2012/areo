@@ -46,6 +46,10 @@ class NodeController extends Controller
                 'load' => $node->load,
                 'health' => $node->health(),
                 'traffic_cap_gb' => $node->traffic_cap_gb,
+                // 已用流量与是否超限：上限到了就不再下发订阅、节点也拿不到账户。
+                'traffic_used_bytes' => $node->traffic_used_bytes,
+                'traffic_cap_percent' => $node->trafficCapPercent(),
+                'over_cap' => $node->isOverCap(),
                 'is_active' => $node->is_active,
                 'sort' => $node->sort,
                 // Liveness comes from the agent's minute-by-minute poll.

@@ -65,6 +65,15 @@ class SubscriptionLinkBuilder
     {
         $query = Node::query()->active()->ordered();
 
+        /*
+         * 用满流量上限的节点不再发出去：`traffic_cap_gb = 0` 是不限量，
+         * 别把它当成"已经超了"。判断放在 SQL 里，不加载整张节点表。
+         */
+        $query->where(function ($builder): void {
+            $builder->where('traffic_cap_gb', 0)
+                ->orWhereRaw('traffic_used_bytes < traffic_cap_gb * 1073741824');
+        });
+
         $planNodes = $user->activePlan()?->nodes()->pluck('nodes.id') ?? collect();
 
         if ($planNodes->isNotEmpty()) {

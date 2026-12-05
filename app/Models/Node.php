@@ -31,6 +31,7 @@ class Node extends Model
         'rate',
         'load',
         'traffic_cap_gb',
+        'traffic_used_bytes',
         'is_active',
         'last_seen_at',
         'offline_notified_at',
@@ -50,6 +51,7 @@ class Node extends Model
         'rate' => 'integer',
         'load' => 'integer',
         'traffic_cap_gb' => 'integer',
+        'traffic_used_bytes' => 'integer',
         'sort' => 'integer',
         'last_seen_at' => 'datetime',
         // 掉线告警标记：恢复后再掉线才会重新告警。
@@ -251,5 +253,34 @@ class Node extends Model
             $this->load >= 60 => 'busy',
             default => 'healthy',
         };
+    }
+
+    /**
+     * 节点是否已经用满流量上限。
+     *
+     * `traffic_cap_gb = 0` 表示不限量（默认），别把它当成"已经超了"。
+     * 用冗余计数器判断，订阅接口才能在 O(1) 里决定要不要把这个节点发出去。
+     */
+    public function isOverCap(): bool
+    {
+        $capGb = (int) $this->traffic_cap_gb;
+
+        if ($capGb <= 0) {
+            return false;
+        }
+
+        return (int) $this->traffic_used_bytes >= $capGb * 1024 ** 3;
+    }
+
+    /** 已用上限的百分比；不限量时返回 0。 */
+    public function trafficCapPercent(): float
+    {
+        $capGb = (int) $this->traffic_cap_gb;
+
+        if ($capGb <= 0) {
+            return 0.0;
+        }
+
+        return min(100, round((int) $this->traffic_used_bytes / ($capGb * 1024 ** 3) * 100, 1));
     }
 }

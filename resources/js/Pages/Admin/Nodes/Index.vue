@@ -192,6 +192,25 @@ const destroy = (node) => {
 
 const rateLabel = (rate) => `×${(Number(rate ?? 0) / 100).toFixed(2)}`;
 
+/* 流量口径：字节按 GB / TB 保留一位小数，整数不带 .0（100 GB 而不是 100.0 GB）。 */
+const formatBytes = (bytes) => {
+    const value = Math.max(0, Number(bytes) || 0);
+    const [unit, size] = value >= 1024 ** 4 ? ['TB', 1024 ** 4] : ['GB', 1024 ** 3];
+
+    return `${(value / size).toFixed(1).replace(/\.0$/, '')} ${unit}`;
+};
+
+/** traffic_cap_gb = 0 是不限量，此时后端恒给 0%，不能当"已用 0%"展示。 */
+const capLimited = (node) => Number(node.traffic_cap_gb ?? 0) > 0;
+
+const capPercent = (node) =>
+    Math.min(100, Math.max(0, Math.round(Number(node.traffic_cap_percent ?? 0) || 0)));
+
+const capUsedLabel = (node) => `已用 ${formatBytes(node.traffic_used_bytes)}`;
+
+const capLimitLabel = (node) =>
+    capLimited(node) ? formatBytes(Number(node.traffic_cap_gb) * 1024 ** 3) : '不限量';
+
 const activeCount = computed(() => props.nodes.filter((n) => n.is_active).length);
 
 /* Traffic reporting credentials are revealed on demand so the token is not
@@ -983,6 +1002,7 @@ const seenLabel = (node) => {
                                 <th scope="col">地区</th>
                                 <th scope="col" class="load-col">负载</th>
                                 <th scope="col" class="num">倍率</th>
+                                <th scope="col" class="cap-col">流量</th>
                                 <th scope="col">状态</th>
                                 <th scope="col">在线</th>
                                 <th scope="col" class="num">操作</th>
@@ -1025,6 +1045,24 @@ const seenLabel = (node) => {
 
                                     <td class="num data">{{ rateLabel(node.rate) }}</td>
 
+                                    <td class="cap-col">
+                                        <div class="cap-cell" :class="{ 'cap-over': node.over_cap }">
+                                            <span class="cap-line">
+                                                {{ capUsedLabel(node) }} / {{ capLimitLabel(node) }}<template
+                                                    v-if="capLimited(node)"
+                                                > · {{ capPercent(node) }}%</template>
+                                            </span>
+                                            <div v-if="capLimited(node)" class="cap-meter">
+                                                <MeterBar
+                                                    :value="capPercent(node)"
+                                                    tone="auto"
+                                                    :label="`${node.name} 流量上限`"
+                                                />
+                                            </div>
+                                            <span v-if="node.over_cap" class="badge cap-over-badge">已超限</span>
+                                        </div>
+                                    </td>
+
                                     <td>
                                         <span :class="healthOf(node.health).cls">{{ healthOf(node.health).label }}</span>
                                         <span v-if="! node.is_active" class="badge off-badge">已停用</span>
@@ -1064,7 +1102,7 @@ const seenLabel = (node) => {
                                      above, `node` was undefined and the whole page failed
                                      to render. -->
                                 <tr v-if="reportingId === node.id" class="report-row">
-                                    <td colspan="8">
+                                    <td colspan="9">
                                         <div class="report">
                                             <p class="report-note">
                                                 节点脚本用这里的地址与密钥上报流量，数值为字节增量。请在服务端妥善保管，泄露后请编辑节点以轮换。
@@ -1076,6 +1114,11 @@ const seenLabel = (node) => {
                                                 <span :class="protocolBadge(node.protocol)" class="protocol-badge">
                                                     {{ protocolLabel(node.protocol) }}
                                                 </span>
+                                            </p>
+
+                                            <p class="cap-report" :class="{ 'cap-over': node.over_cap }">
+                                                流量：{{ capUsedLabel(node) }} / <template v-if="capLimited(node)">上限
+                                                {{ capLimitLabel(node) }}（{{ capPercent(node) }}%）</template><template v-else>不限量</template>
                                             </p>
 
                                             <dl class="report-facts">
@@ -1154,7 +1197,7 @@ const seenLabel = (node) => {
                             </template>
 
                             <tr v-if="nodes.length === 0">
-                                <td colspan="8" class="empty">
+                                <td colspan="9" class="empty">
                                     <p class="empty-text">还没有任何节点。先创建一条线路，客户端才能订阅。</p>
                                     <button type="button" class="btn btn-ghost btn-sm" @click="openCreate">
                                         新增节点
@@ -1509,6 +1552,51 @@ const seenLabel = (node) => {
 .load-col {
     width: 12rem;
     min-width: 9rem;
+}
+
+/* 流量上限：数字在上、进度条在下；超限时整格数字转红并补一枚徽章。 */
+.cap-col {
+    width: 13rem;
+    min-width: 10.5rem;
+}
+
+.cap-cell {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.3rem;
+}
+
+.cap-line {
+    font-size: 0.75rem;
+    line-height: 1.4;
+    color: var(--color-muted);
+}
+
+.cap-meter {
+    align-self: stretch;
+}
+
+.cap-over .cap-line {
+    color: var(--color-danger);
+}
+
+/* 全局徽章只有 signal / warn / danger，超限用 warn 的语气补一个 scoped 变体。 */
+.cap-over-badge {
+    color: var(--color-warn);
+    border-color: rgba(245, 196, 81, 0.35);
+    background: rgba(245, 196, 81, 0.08);
+}
+
+.cap-report {
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    color: var(--color-muted);
+}
+
+.cap-report.cap-over {
+    color: var(--color-danger);
 }
 
 .num {
