@@ -247,7 +247,7 @@ config/inertia.php                页面目录的真实大小写（见 §13.3）
 
 ## 5. 数据模型
 
-**19 张表** + Laravel 自己的 `migrations` 记录表（**9 个迁移文件**）。
+**19 张表** + Laravel 自己的 `migrations` 记录表（**10 个迁移文件**）。
 `users` 在 `0001_01_01_*` 里，业务表在 `create_panel_tables` 里，
 节点接入那几张表（`node_plan` / `node_provision_tokens` / `nodes.last_seen_at`）
 在第二个业务迁移 `2026_02_01_000000_add_node_provisioning_tables` 里，
@@ -1427,13 +1427,42 @@ URL 里另带 `sha1(email)`，改邮箱就让旧链接作废。点开即验证�
 
 **没有做的事**：附件、站内通知/邮件提醒、客服分配、未读标记。
 
+### 10.12 提醒与告警
+
+两条可选的定时任务，都需要 cron（`routes/console.php` 里注册）：
+
+| 命令 | 调度 | 收件人 |
+| --- | --- | --- |
+| `panel:notify-expiring` | 每天 09:00 | 用户本人 |
+| `panel:alert-offline` | 每 15 分钟 | 运营者（`PANEL_ALERT_EMAIL` → 最早的管理员 → 客服邮箱） |
+
+**「只发一次」是这里的核心难点。** 每天跑一次任务，同一个用户会被提醒 30 次，
+然后被标记成垃圾邮件。保证方式：
+
+- `users.expiry_notified_at` / `users.quota_notified_at` 两个标记，任务只挑
+  **标记为空**的账户
+- `PlanActivation::activate()` 在续费时把它们**清空**，于是新周期会重新提醒
+- 发送失败**不写标记**：SMTP 抖一下不该让这个用户永远收不到提醒
+
+**掉线告警**的两个刻意设计：
+
+1. **一封邮件列出所有掉线节点**，不是每个节点一封。凌晨掉十个节点换来十封邮件，
+   只会让运营者把告警关掉。
+2. **阈值比 `isOnline()` 宽**（15 分钟 vs 3 分钟）：一次网络抖动不该变成一封告警。
+   `nodes.offline_notified_at` 保证同一节点 6 小时内只告警一次，恢复后再掉线才重新计。
+
+**没配 SMTP 时两条命令都只是警告并退出 0**：这是可选功能，不该让 cron 一直报错。
+
+阈值全在 `config/panel.php` 的 `node.offline_*` 与 `notify.*`，可用 `PANEL_NOTIFY_*`
+环境变量覆盖。两个命令都支持 `--dry-run`，先看统计再开真发。
+
 ---
 
 ## 11. 测试
 
 ### 11.1 现状
 
-**317 个用例 / 1688 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；此后新增的用例只跑过 SQLite）。
+**331 个用例 / 1725 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；此后新增的用例只跑过 SQLite）。
 
 ```bash
 php artisan test --compact          # 全量
@@ -1451,6 +1480,7 @@ vendor/bin/phpunit tests/Feature/PanelFlowTest.php
 | `Feature/PasswordResetTest.php` | 11 | 忘记密码页与 `mailConfigured` 提示、未知邮箱回同一句话且不发信、已知邮箱收到重置邮件、有效令牌改密码、重置吊销 remember-me、重置顺带验证未验证账号、无效令牌被拒、令牌不能重放、两次密码不一致、重置页带回 token 与 email |
 | `Feature/TicketTest.php` | 13 | 游客跳登录、只能看到自己的工单、建单（含首条消息）、缺标题被拒、越权读/回复别人的工单 404、追问已关闭的工单自动重开、自己关闭、管理员看全部并回复（`is_staff`）、管理员回复不改状态、关闭/重开、非管理员 403 |
 | `Feature/TrafficIdempotencyTest.php` | 6 | 同一个 `report_id` 只计一次、不同 id 各自计量、不带 id 仍计量、回执记下实际字节与账户数、同 id 不同 payload 以第一次为准、回执按节点隔离 |
+| `Feature/NotificationTest.php` | 14 | 未配 SMTP 时两条命令都空跑、到期提醒只发一次、续费后能重新提醒（拨到新周期末尾才发）、远离到期与停用/已过期账户被跳过、流量 90% 提醒、`traffic_limit = 0` 不提醒、多个掉线节点合成一封邮件、6 小时内不重复告警、健康节点不告警、告警发到配置地址、停用节点不告警 |
 | `Feature/InstallerTest.php` | 18 | 安装器校验、指纹、锁、CSRF、版本下限、环境未就绪拒绝提交 |
 | `Feature/AdminFormsTest.php` | 14 | 后台改用户不清空未提交字段、搜索通配符与长度、金额上限、`activePlanName` 过期判定 |
 | `Feature/InstallerHardeningTest.php` | 14 | 令牌不被陌生人覆盖、可见的 `site_url`、半装识别与重建、打包校验失败即非零退出、发布包排除表、切库后重建缓存驱动 |
@@ -1757,7 +1787,7 @@ vendor/bin/pint --format agent
 | 节点重载 | 变更时 `systemctl restart xray`，有 1 秒级中断；没有走 `xray api` 热增删用户。重启后会校验 `is-active`，没起来就回滚上一份配置 |
 | 节点自报地址 | 取请求 IP，容器/NAT/CDN 后面可能上报私网地址；用 `NODE_HOST=…` 覆盖，后台会给内网地址打标记 |
 | 节点端外网依赖 | 安装脚本要能访问 Xray 的下载源。GitHub 不通时用 `PANEL_XRAY_*`（见 `.env.example`）指向镜像，或用 `XRAY_VERSION` + `XRAY_DOWNLOAD_BASE` 环境变量覆盖 |
-| 节点健康 | 只有 `last_seen_at` 心跳，**没有** CPU/连接数/延迟采集，也没有离线告警 |
+| 节点健康 | 只有 `last_seen_at` 心跳 + **掉线邮件告警**（`panel:alert-offline`，需 cron）。**没有** CPU / 连接数 / 延迟采集，也没有"节点负载过高"告警 |
 | 节点删除 | 删掉节点行后，那台机器上的 agent 会持续 401/403 并无限重试，**不会自停**；要手动 `systemctl disable --now aero-node` |
 | 一台机器多节点 | **不支持**：`/etc/aero-node`、`aero-node.service`、Xray 的 10085 端口都是单实例的 |
 | 更新的回滚 | 后台有「回滚到上一版」（用最近一份备份），但**只回代码**：数据库结构不回退，新版本新增的文件也不会被删 |
@@ -1814,6 +1844,9 @@ vendor/bin/pint --format agent
 | 验证链接落点 / 重发 | `app/Http/Controllers/EmailVerificationController.php` |
 | 密码找回 | `Auth\PasswordResetController.php` + `app/Mail/ResetPasswordMail.php` |
 | 工单（用户端 / 后台） | `TicketController.php` + `Admin\TicketController.php`，见 §10.11 |
+| 到期 / 流量提醒 | `app/Console/Commands/NotifyExpiring.php` + `app/Mail/AccountReminder.php`，见 §10.12 |
+| 掉线告警 | `app/Console/Commands/AlertOfflineNodes.php` + `app/Mail/NodeOfflineAlert.php`，见 §10.12 |
+| 定时调度 | `routes/console.php`（两条可选任务） |
 | 版本号与更新源 | `config/panel.php` 的 `version` / `update`，见 §10.6 |
 | Inertia 页面目录 | `config/inertia.php`（`resources/js/Pages` 的大小写，见 §13.3） |
 | 发布流水线 | `.github/workflows/release.yml`，见 §10.7 |

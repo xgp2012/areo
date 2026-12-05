@@ -41,6 +41,9 @@ class User extends Authenticatable
         'expired_at',
         'last_login_at',
         'last_login_ip',
+        // 提醒标记：本期是否已经发过到期 / 流量提醒（续费时被 PlanActivation 清空）。
+        'expiry_notified_at',
+        'quota_notified_at',
         'invite_code',
         'referred_by',
     ];
@@ -63,6 +66,8 @@ class User extends Authenticatable
             'traffic_reset_at' => 'datetime',
             'expired_at' => 'datetime',
             'last_login_at' => 'datetime',
+            'expiry_notified_at' => 'datetime',
+            'quota_notified_at' => 'datetime',
         ];
     }
 

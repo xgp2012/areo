@@ -127,6 +127,36 @@ return [
          * 自己把"我不是这个站"写在握手里。换目标时记得同步 serverNames。
          */
         'reality_dest' => (string) env('PANEL_REALITY_DEST', 'www.microsoft.com:443'),
+
+        /*
+         * 节点掉线多久算掉线、告警间隔。
+         *
+         * `agent` 每分钟轮询一次，`isOnline()` 用 3 分钟做在线判定；这里刻意
+         * 用更长的阈值（默认 15 分钟），避免一次网络抖动就发一封告警邮件。
+         */
+        'offline_minutes' => (int) env('PANEL_NOTIFY_OFFLINE_MINUTES', 15),
+
+        'offline_repeat_hours' => (int) env('PANEL_NOTIFY_OFFLINE_REPEAT_HOURS', 6),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Notifications
+    |--------------------------------------------------------------------------
+    |
+    | 套餐到期与流量将尽的提醒阈值。改这些不需要动代码，`panel:notify-expiring`
+    | 每次运行都会重新读。
+    |
+    | `alert_email` 留空时，告警发给 `support_email`，再退到最早的那个管理员。
+    |
+    */
+
+    'notify' => [
+        'expiring_days' => (int) env('PANEL_NOTIFY_EXPIRING_DAYS', 3),
+
+        'quota_percent' => (int) env('PANEL_NOTIFY_QUOTA_PERCENT', 90),
+
+        'alert_email' => (string) env('PANEL_ALERT_EMAIL', ''),
     ],
 
     /*

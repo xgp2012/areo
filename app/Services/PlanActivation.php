@@ -55,6 +55,12 @@ final class PlanActivation
             'traffic_limit' => (int) $order->traffic_gb * 1024 ** 3,
             'traffic_used' => 0,
             'expired_at' => $expiresAt,
+            /*
+             * 新周期重新开始提醒。不清空的话，续费之后再也不会收到到期/流量
+             * 提醒——这两个标记是"本期提醒过没有"，而本期已经换了。
+             */
+            'expiry_notified_at' => null,
+            'quota_notified_at' => null,
         ])->save();
 
         // Keep the caller's instance in step with the row that was just written.

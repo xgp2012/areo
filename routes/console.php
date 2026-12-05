@@ -2,18 +2,23 @@
 
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Schedule;
 
 Artisan::command('inspire', function () {
     $this->comment(Inspiring::quote());
 })->purpose('Display an inspiring quote');
 
 /*
- * 这里**故意没有** Schedule::command('panel:check-reality')。
+ * 商业运营的两条定时任务。**不配 cron 也不影响任何功能**——只是没有提醒和
+ * 告警邮件（`panel:check-reality` 甚至不需要 cron，它搭在节点心跳上）。
  *
- * REALITY 伪装目标的探测已经搭在节点的心跳上了：agent 每分钟来拉一次账户列表，
- * 面板在响应发出之后（defer）顺手探一次过期的目标。所以面板不需要 cron，
- * `panel:check-reality` 保留给"想按固定时间跑、或想立刻手动查一遍"的场合。
- *
- * 如果哪天真的要加调度任务，记得 README「定时任务」那节要同步改：
- * 现在的文案明确写着"不配 cron 也能跑"。
+ * 宝塔里配一条就够：
+ *   cd /www/wwwroot/sspanel && /www/server/php/84/bin/php artisan schedule:run >> /dev/null 2>&1
+ * 执行周期「N 分钟 → 1 分钟」。
  */
+
+// 到期与流量提醒：一天一次，早上九点。每天发会被当成垃圾邮件。
+Schedule::command('panel:notify-expiring')->dailyAt('09:00')->withoutOverlapping();
+
+// 掉线告警：15 分钟看一次。命令内部还有一层"同一节点 6 小时内只告警一次"。
+Schedule::command('panel:alert-offline')->everyFifteenMinutes()->withoutOverlapping();

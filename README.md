@@ -55,6 +55,7 @@ storage/app/install.lock
 | --- | --- |
 | 账户 | 注册（支持邀请码）、登录 / 登出、停用账户禁止登录、登录 IP 与时间记录 |
 | 邮件 | 后台填 SMTP（主机 / 端口 / 账号 / 授权码 / 加密方式 / 发件人），存 `settings` 表，改完即时生效；一键发测试邮件。注册可发验证邮件，**可开关**「强制验证」（开启后未验证不能登录），登录页提供重发入口；**忘记密码**走同一套 SMTP，链接 60 分钟有效、一次性 |
+| 提醒与告警 | 套餐快到期、流量快用尽时给用户发提醒（每周期只发一次，续费后重新计）；节点掉线时给运营者发一封汇总告警（同一节点 6 小时内不重复）。两条都是可选定时任务，阈值在 `.env` 里调 |
 | 订阅 | 每个账户自带 `uuid` / `secret` / `sub_token`；订阅链接输出 Base64 节点列表与 `Subscription-Userinfo` 头 |
 | 套餐 | 四档套餐展示、下单、三种支付方式（余额 / 支付宝 / 微信，均为**模拟支付**） |
 | 流量 | 按字节计量，已用 / 总量 / 剩余 / 百分比，30 天用量序列，超额与到期状态判断 |
@@ -571,38 +572,48 @@ curl -I https://panel.example.com/composer.json
 - [ ] `/admin` 的用户/节点/套餐/公告页面都能打开
 - [ ] 下单 → 支付（模拟）→ 流量到账
 
-### 14. 定时任务（默认不需要配）
+### 14. 定时任务
 
-**面板不需要 cron。** 伪装目标的探测搭在节点的心跳上：agent 每分钟都会来拉一次账户
-列表，面板在**响应发出之后**顺手探一次过期的目标（每节点 6 小时一次）。所以后台
-「节点」页的「伪装目标」一栏会自己更新，不用配任何计划任务。
+面板有两条**可选**的定时任务，都需要 cron：
 
-- 节点离线时不会被探（它本来就没心跳）——用「立即检测」按钮补
-- 想马上知道结果，点节点详情里的「立即检测」
-- 想按固定时间批量跑一遍（或排查问题），才有下面这条命令：
+| 命令 | 频率 | 作用 |
+| --- | --- | --- |
+| `panel:notify-expiring` | 每天 09:00 | 套餐快到期 / 流量快用尽时给用户发提醒邮件（直接影响续费率） |
+| `panel:alert-offline` | 每 15 分钟 | 节点掉线时给运营者发一封汇总告警 |
 
-```bash
-cd /www/wwwroot/sspanel && /www/server/php/84/bin/php artisan panel:check-reality
-```
+**不配也不影响任何功能**，只是没有这两类邮件。伪装目标的探测不需要 cron——它搭在节点心跳上。
 
-**只有真的要用命令定时跑，才需要在宝塔里配计划任务**（面板 → 计划任务 → 添加任务）：
+宝塔面板 → 计划任务 → 添加任务，一条就够：
 
 | 字段 | 填什么 |
 | --- | --- |
 | 任务类型 | Shell 脚本 |
-| 执行周期 | N 小时 → 1 小时 |
-| 脚本内容 | `cd /www/wwwroot/sspanel && /www/server/php/84/bin/php artisan panel:check-reality >> /dev/null 2>&1` |
+| 执行周期 | N 分钟 → **1 分钟** |
+| 脚本内容 | 见下 |
 
-三个坑（都会让任务静默失败）：
+```bash
+cd /www/wwwroot/sspanel && /www/server/php/84/bin/php artisan schedule:run >> /dev/null 2>&1
+```
+
+**三个坑（都会让任务静默失败）：**
 
 1. **必须写 PHP 绝对路径**。cron 的 `PATH` 里没有宝塔的 PHP，写 `php` 会报
    `php: command not found`，而输出被 `>> /dev/null` 吞掉，看起来像"跑了但没效果"。
-   宝塔的 PHP 在 `/www/server/php/<版本>/bin/php`。
 2. **必须 `cd` 到站点根目录**，`artisan` 靠当前目录找 `bootstrap/app.php`。
 3. 目录路径不要带结尾斜杠。
 
-> 命令发现异常时返回非零退出码，宝塔「任务日志」里会显示失败——这是有意的。
-> 但既然心跳已经在探，配 cron 属于**可选项**，不是部署步骤。
+想验证：`php artisan panel:notify-expiring --dry-run` 与
+`php artisan panel:alert-offline --dry-run` 只统计不发信，先把阈值调对了再上。
+
+阈值都在 `.env`（改完 `php artisan config:clear`）：
+
+| 变量 | 默认 | 含义 |
+| --- | --- | --- |
+| `PANEL_NOTIFY_EXPIRING_DAYS` | 3 | 到期前几天开始提醒 |
+| `PANEL_NOTIFY_QUOTA_PERCENT` | 90 | 流量用到百分之几开始提醒 |
+| `PANEL_NOTIFY_OFFLINE_MINUTES` | 15 | 多久没心跳算掉线 |
+| `PANEL_NOTIFY_OFFLINE_REPEAT_HOURS` | 6 | 同一节点多久内不重复告警 |
+| `PANEL_ALERT_EMAIL` | 空 | 告警收件人；留空则发给最早的管理员，再退到客服邮箱 |
 
 ### 15. 常见问题
 
@@ -742,9 +753,9 @@ php artisan config:cache && php artisan route:cache && php artisan view:cache
 
 ### 6. 定时任务
 
-**不需要配**。伪装目标的探测搭在节点心跳上（节点每分钟轮询时，面板在响应之后顺手
-探一次过期的目标），面板没有任何必须靠 cron 才能工作的功能。想按固定时间跑
-`panel:check-reality` 时才需要，见「定时任务」一节。
+**可选，但商业运营建议配**。伪装目标的探测不需要 cron（搭在节点心跳上）；而
+**到期/流量提醒**与**掉线告警**两条任务需要 cron，不配只是收不到这两类邮件，
+不影响任何功能。配法见「定时任务」一节。
 
 ```
 * * * * * cd /www/wwwroot/sspanel && php artisan schedule:run >> /dev/null 2>&1

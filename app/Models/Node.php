@@ -33,6 +33,7 @@ class Node extends Model
         'traffic_cap_gb',
         'is_active',
         'last_seen_at',
+        'offline_notified_at',
         'sort',
     ];
 
@@ -51,6 +52,8 @@ class Node extends Model
         'traffic_cap_gb' => 'integer',
         'sort' => 'integer',
         'last_seen_at' => 'datetime',
+        // 掉线告警标记：恢复后再掉线才会重新告警。
+        'offline_notified_at' => 'datetime',
         // 伪装目标的探测结果，由 `panel:check-reality` 写入。
         'reality_checked_at' => 'datetime',
         'reality_dest_ok' => 'boolean',
