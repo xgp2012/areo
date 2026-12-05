@@ -2,7 +2,7 @@
 
 namespace App\Http\Middleware;
 
-use App\Models\Setting;
+use App\Support\Branding;
 use Illuminate\Http\Request;
 use Inertia\Middleware;
 
@@ -21,9 +21,13 @@ class HandleInertiaRequests extends Middleware
 
         return array_merge(parent::share($request), [
             'app' => [
-                'name' => Setting::get('site_name', config('app.name')),
-                'tagline' => Setting::get('site_tagline', '全球加速 · 一个面板管理所有节点'),
-                'support_email' => Setting::get('support_email', 'support@aero.test'),
+                // 名称 / 标语 / 邮箱 / 图标 / 配色都走 Branding：Blade 外壳
+                // 渲染 favicon 与内联 CSS 变量时读的是同一份值，不会两处不一致。
+                'name' => Branding::name(),
+                'tagline' => Branding::tagline(),
+                'support_email' => Branding::supportEmail(),
+                'icon' => Branding::iconUrl(),
+                'theme' => Branding::theme(),
             ],
             'auth' => [
                 'user' => $user ? [

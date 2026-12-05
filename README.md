@@ -64,6 +64,7 @@ storage/app/install.lock
 | 更新系统 | 后台填更新站地址（存 `settings`，不用改 `.env`），一键检查 → 下载 → 校验 SHA-256 → 备份 → 覆盖 → 迁移。更新站是**独立部署的静态站点**（`updates-site/`），可放在任何机器或 CDN 上 |
 | 线路分配 | 套餐可勾选可用节点，用户订阅只输出其套餐包含的线路；没勾选则回落到全部启用节点 |
 | 公告 | 分级（普通 / 重要 / 提醒）、置顶、发布状态、仅在有效期内展示 |
+| 站点设置 | 后台改站点名称、标语、客服邮箱；4 套配色预设一键切换；上传站点图标（同时用作导航栏品牌标与浏览器标签图标，不上传则用内置机翼标）。全部存在 `settings` 表，改完即时生效，不用登服务器改 `.env` |
 | 官网 | 首页与登录页的所有数字（账户数、线路数、地区数、累计流量、套餐订阅数、公告）都实时取自数据库，无写死的营销数字 |
 | 工单 | 数据表与模型已就位（`tickets` / `ticket_messages`），界面尚未接入 |
 | 后台 | 仪表盘 KPI、用户增删改查、节点 CRUD、套餐 CRUD、订单状态流转、公告 CRUD |
@@ -968,7 +969,7 @@ resources/
         ├── Dashboard.vue   用户控制台
         ├── Plans.vue       套餐对比
         ├── Plans/Checkout.vue  下单与支付
-        └── Admin/          Dashboard + Users/Nodes/Plans/Orders/Announcements
+        └── Admin/          Dashboard + Users/Nodes/Plans/Orders/Announcements/Settings/Updates
 ```
 
 ---

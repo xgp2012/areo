@@ -39,6 +39,11 @@
 :root {
     --line: rgba(148, 190, 200, 0.14);
     --line-strong: rgba(148, 190, 200, 0.26);
+    /* Derived from the active preset by App\Support\Branding and overridden in
+       the Blade shell, so a themed panel does not keep the old accent's halo. */
+    --glow-a: rgba(255, 138, 76, 0.09);
+    --glow-b: rgba(55, 214, 168, 0.07);
+    --selection-bg: rgba(255, 138, 76, 0.28);
     color-scheme: dark;
 }
 
@@ -54,13 +59,13 @@
         font-family: var(--font-sans);
         font-feature-settings: 'cv05' 1, 'ss03' 1;
         background-image:
-            radial-gradient(900px 520px at 84% -8%, rgba(255, 138, 76, 0.09), transparent 62%),
-            radial-gradient(760px 480px at 4% 0%, rgba(55, 214, 168, 0.07), transparent 58%);
+            radial-gradient(900px 520px at 84% -8%, var(--glow-a), transparent 62%),
+            radial-gradient(760px 480px at 4% 0%, var(--glow-b), transparent 58%);
         background-repeat: no-repeat;
     }
 
     ::selection {
-        background: rgba(255, 138, 76, 0.28);
+        background: var(--selection-bg);
         color: #fff;
     }
 

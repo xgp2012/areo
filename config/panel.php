@@ -73,6 +73,9 @@ return [
             'storage/framework/testing',
             'storage/app/install.lock',
             'storage/app/installer.token',
+            // 后台「站点设置」上传的站点图标：属于运营方的数据，不该跟着
+            // 发布包发给所有人；更新只覆盖不删除，所以线上那份会留着。
+            'public/brand',
             'bootstrap/cache/config.php',
             'bootstrap/cache/routes-v7.php',
             'bootstrap/cache/events.php',

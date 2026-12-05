@@ -209,6 +209,7 @@ app/
     ├── Installer.php             安装器核心（~840 行）
     ├── EnvFile.php               .env 写入与转义
     ├── Format.php                字节 / 金额 / 日期格式化
+    ├── Branding.php              站点名 / 标语 / 图标 / 配色预设的唯一来源
     └── SiteStats.php             对外指标唯一来源
 
 resources/
@@ -404,6 +405,10 @@ $rows = Subscription::query()->where('paid_at', '>=', $today->copy()->setTimezon
 | POST | `/admin/updates/check` | `admin.updates.check` | `auth`,`active`,`admin` |
 | POST | `/admin/updates/source` | `admin.updates.source` | `auth`,`active`,`admin`（保存更新站地址） |
 | POST | `/admin/updates/apply` | `admin.updates.apply` | `auth`,`active`,`admin` |
+| GET | `/admin/settings` | `admin.settings.index` | `auth`,`active`,`admin` |
+| POST | `/admin/settings` | `admin.settings.update` | `auth`,`active`,`admin` |
+| POST | `/admin/settings/icon` | `admin.settings.icon` | `auth`,`active`,`admin`（上传站点图标） |
+| DELETE | `/admin/settings/icon` | `admin.settings.icon.destroy` | `auth`,`active`,`admin`（恢复内置图标） |
 
 `routes/api.php` 三条（都不走 session）：
 
@@ -709,12 +714,18 @@ migrations 已记录 create_panel_tables  → 正常运行，绝不清理
 所有页面都能拿到：
 
 ```js
-app:   { name, tagline, support_email }   // 来自 settings，可后台改
+app:   { name, tagline, support_email, icon, theme: { preset, flare, flare_deep, signal } }
 auth:  { user: { id, name, email, is_admin, balance } | null }
 flash: { success, error }                 // 由 FlashToast 消费
 ```
 
-`app.name` / `app.tagline` 走 `Setting::get()`，装完就是数据库里的值。
+这些值全部来自 `App\Support\Branding`（它读 `settings` 表），后台「站点设置」改完
+下一次请求就生效。`app.icon` 为空表示用内置机翼标；`app.theme` 是当前配色预设的
+三个颜色，供前端画色块用。
+
+**同一份值也进 Blade 外壳**（`resources/views/app.blade.php`）：`<link rel="icon">`、
+`<meta name="theme-color">` 和一块内联 `:root { --color-flare: … }`。内联块必须排在
+`@vite` 之后，否则会被打包样式盖回去 —— 同优先级按源码顺序生效。
 
 ### 8.3 布局
 
@@ -778,6 +789,28 @@ npm run build    # 产出 public/build/**（已提交进仓库）
 
 Tailwind v4 的 `@source` 已声明扫描范围（含 `vendor` 里的分页视图和
 `storage/framework/views`），新增目录记得加进去，否则类名会被摇掉。
+
+### 9.3 配色预设
+
+后台「站点设置」可以在 4 套预设之间切换（`config/brand.php` 的 `presets`）：
+`console`（默认，墨蓝 + 暖橙）/ `ocean`（深海）/ `ember`（熔岩）/ `mono`（素白）。
+
+预设**只换颜色令牌**，不动间距、圆角与字体，所以任何一套都不会把布局搞坏：
+
+| 令牌 | 作用 |
+| --- | --- |
+| `--color-flare` / `--color-flare-deep` | 主操作色、焦点环、选中态 |
+| `--color-signal` | 在线 / 已支付 / 正常状态 |
+| `--color-ink-950` / `--color-ink-900` | 页面底色、面板底色 |
+| `--glow-a` / `--glow-b` | `body` 上的两团径向光晕，由主色与状态色**推导**而来 |
+| `--selection-bg` | 选中文字底色，同样推导 |
+
+光晕与选中色是算出来的而不是配置的：只换主色会让旧配色的光晕留在新配色旁边。
+新增一套预设 = 往 `config/brand.php` 里加一个条目，**不需要改 CSS**；
+`Branding::presetKey()` 对库里存着但不存在的键回落到 `console`。
+
+浏览器标签图标在没上传图标时由 `Branding::faviconUrl()` 生成一个**按当前主色着色**
+的内联 SVG data URI —— 静态 favicon 会让 `ocean` 主题的站点在页签上仍然是橙色。
 
 ---
 
@@ -1123,7 +1156,7 @@ git tag v1.0.2 && git push origin v1.0.2
 
 ### 11.1 现状
 
-**212 个用例 / 1041 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；此后新增的用例只跑过 SQLite）。
+**226 个用例 / 1158 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；此后新增的用例只跑过 SQLite）。
 
 ```bash
 php artisan test --compact          # 全量
@@ -1136,6 +1169,7 @@ vendor/bin/phpunit tests/Feature/PanelFlowTest.php
 | `Feature/PanelFlowTest.php` | 47 | 业务主线：注册、登录、下单、支付、续费、订阅、后台 CRUD、权限、限流、对外口径、免费套餐领取上限、订单二次发放、停用账户吊销会话、控制台套餐名的过期判定、后台用户列表取最新已付订单 |
 | `Feature/NodeProvisioningTest.php` | 36 | 生成安装命令（按访问域名生成，不用 `APP_URL`）、令牌过期/复用/不可探测、脚本内容与引号逃逸、HTTPS 守卫排在注册之前、内核镜像源可配、注册建节点、上报 IP 与 `NODE_HOST`、账户下发只含可连接账户、按套餐筛账户、revision 稳定性、ETag/304（304 仍算心跳）、心跳、内网地址标记、节点页在线态、一键安装免参数、端口自动避让、上报国家改名、令牌自带国家码不被覆盖、非法国家码 |
 | `Feature/PanelUpdateTest.php` | 17 | 更新源地址存 settings 且压过 `.env`、后台保存/清空/非法 URL、按保存的地址发请求、新版本判定、同版本不更新、上游 500、`min_php` 太新时拒绝、staging 外归档被拒、sha256 不符、非管理员 403、**版本号来自 `VERSION` 且不含 BOM** |
+| `Feature/SettingsTest.php` | 14 | 站点设置：游客/非管理员拦截、五个键回显、保存落库、超长名称与非法配色被拒且不落半份、图标上传（PNG 生效、`.php` 与 SVG 被挡、删除后回落内置）、站点名与配色进共享 props、配色落进 Blade 外壳的 CSS 变量与 `theme-color`、默认 favicon 是内置机翼标 |
 | `Feature/InstallerTest.php` | 18 | 安装器校验、指纹、锁、CSRF、版本下限、环境未就绪拒绝提交 |
 | `Feature/AdminFormsTest.php` | 14 | 后台改用户不清空未提交字段、搜索通配符与长度、金额上限、`activePlanName` 过期判定 |
 | `Feature/InstallerHardeningTest.php` | 14 | 令牌不被陌生人覆盖、可见的 `site_url`、半装识别与重建、打包校验失败即非零退出、发布包排除表、切库后重建缓存驱动 |
@@ -1476,6 +1510,8 @@ vendor/bin/pint --format agent
 | 自动发版 | `.github/workflows/release.yml`（tag → 包 → Pages → Release） |
 | 版本号 | 仓库根 `VERSION`，由工作流从 tag 写入 |
 | 后台更新页 | `app/Http/Controllers/Admin/UpdateController.php` + `resources/js/Pages/Admin/Updates/Index.vue` |
+| 站点设置（名称 / 标语 / 邮箱 / 配色 / 图标） | `Admin\SettingController.php` + `resources/js/Pages/Admin/Settings/Index.vue` |
+| 品牌值与配色预设 | `app/Support/Branding.php` + `config/brand.php` |
 | 版本号与更新源 | `config/panel.php` 的 `version` / `update`，见 §10.6 |
 | Inertia 页面目录 | `config/inertia.php`（`resources/js/Pages` 的大小写，见 §13.3） |
 | 发布流水线 | `.github/workflows/release.yml`，见 §10.7 |

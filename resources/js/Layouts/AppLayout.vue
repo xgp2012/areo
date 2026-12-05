@@ -22,6 +22,7 @@ const adminNav = [
     { label: '套餐', route: 'admin.plans.index', match: '/admin/plans' },
     { label: '订单', route: 'admin.orders.index', match: '/admin/orders' },
     { label: '公告', route: 'admin.announcements.index', match: '/admin/announcements' },
+    { label: '站点设置', route: 'admin.settings.index', match: '/admin/settings' },
     { label: '系统更新', route: 'admin.updates.index', match: '/admin/updates' },
 ];
 
