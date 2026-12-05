@@ -142,6 +142,9 @@ return [
 
         'timeout' => (int) env('PANEL_UPDATE_TIMEOUT', 8),
 
+        // 下载整包的时限，与 check() 的 8 秒分开：慢机器上下 9 MB 要一分多钟。
+        'download_timeout' => (int) env('PANEL_UPDATE_DOWNLOAD_TIMEOUT', 600),
+
         // Where downloads are staged before they are applied.
         'staging' => storage_path('app/updates'),
     ],

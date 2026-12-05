@@ -142,7 +142,13 @@ final class PanelUpdater
         $target = $staging.DIRECTORY_SEPARATOR.now()->format('Ymd-His').'-'.$this->fileNameFromUrl($url);
 
         try {
-            $response = Http::timeout((int) config('panel.update.timeout'))
+            /*
+             * 下载不能用 check() 那个 8 秒超时：Guzzle 的 timeout 是**整个传输**
+             * 的上限，9 MB 的包在 1 Mbps 的机器上要 80 秒，8 秒必然失败。这里给
+             * 足时间，另配一个短的连接超时，避免连不上时干等。
+             */
+            $response = Http::connectTimeout(15)
+                ->timeout(max(120, (int) config('panel.update.download_timeout', 600)))
                 ->withOptions(['sink' => $target])
                 ->get($url);
         } catch (Throwable $exception) {
