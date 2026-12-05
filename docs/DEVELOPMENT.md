@@ -247,7 +247,7 @@ config/inertia.php                页面目录的真实大小写（见 §13.3）
 
 ## 5. 数据模型
 
-**19 张表** + Laravel 自己的 `migrations` 记录表（**13 个迁移文件**）。
+**19 张表** + Laravel 自己的 `migrations` 记录表（**14 个迁移文件**）。
 `users` 在 `0001_01_01_*` 里，业务表在 `create_panel_tables` 里，
 节点接入那几张表（`node_plan` / `node_provision_tokens` / `nodes.last_seen_at`）
 在第二个业务迁移 `2026_02_01_000000_add_node_provisioning_tables` 里，
@@ -314,7 +314,7 @@ node_provision_tokens  一次性安装令牌，兑换后写 used_at 并指向新
 | `ws_path` | VLESS + WebSocket 的路径，默认 `/aero` |
 
 `load` 是人工/外部写入的负载值，`last_seen_at` 才是**真实的存活信号**：后台「在线」
-读的就是它，`load` 依旧是手工维护（没有延迟探测，见 §14）。
+读的就是它，`load` 依旧是手工维护；**真实的延迟**由 `panel:check-latency` 单独测（见 §10.16）。
 
 **`node_plan`** — 套餐与节点的多对多。空集表示"这个套餐没划线路"，订阅端回落到
 全部启用节点，所以升级不会让老用户突然没有线路（见 §10.4）。
@@ -1538,13 +1538,51 @@ QuotaPeriod::resetIfDue()  traffic_used = 0，重置时刻往后推一个周期
 
 重置同时会清空 `quota_notified_at`——新周期要能重新发"流量将尽"提醒（见 §10.13）。
 
+### 10.16 节点延迟
+
+`nodes.latency_ms` / `latency_checked_at` 由 `panel:check-latency`（每 5 分钟）写入，
+测的是**从面板服务器到节点 `host:port` 的一次 TCP 握手**耗时。
+
+三个刻意的限制：
+
+1. **只做握手，不发 HTTP 请求**：节点上没有 HTTP 端点，而握手已经足以证明"机器活着、
+   路径通"。发请求还得在节点上加东西，收益为零。
+2. **`latency_ms = null` 且 `latency_checked_at` 有值 = 测过但连不上**，与"从没测过"
+   是两回事，后台分开显示。混成一个的话，一个刚加的节点会看起来像坏了。
+3. **这是"面板到节点"的延迟**，不是"客户到节点"的。面板在国内、客户在海外时两者
+   可能差一个数量级。它只能当健康信号，不能当测速。
+
+探测代价可忽略（一次握手），但**别调更密**：目标是运营者自己的机器，探得太频繁
+只会让 IDC 觉得这台机器行为可疑。
+
+### 10.17 数据库备份
+
+`panel:backup`（每天 03:00，`--keep=N` 默认 7）把整库导成
+`storage/app/backups/db-<时间>.sql.gz`。
+
+这是**唯一能救"迁移写坏数据"的东西**——更新流程自带的备份只覆盖代码，不含 MySQL。
+
+实现上的四个要点：
+
+1. **流式读取**：`DB::table($table)->cursor()`，绝不 `get()`。一张 `traffic_logs` 就能
+   把内存吃干净。
+2. **值用 `PDO::quote()` 转义**，标识符用 `$connection->getQueryGrammar()->wrap()`：
+   手写拼接在遇到单引号、反斜杠、换行时一定会坏，而且坏得很安静。
+3. **跳过 `cache` / `cache_locks` / `sessions`**：可重建，`sessions` 还特别大。
+4. **只导数据不导 DDL**：表结构以 `database/migrations` 为准。所以恢复顺序是
+   **先建空库 → 再灌数据**；往已经建好表的库里灌会撞 `migrations` 主键——这不是
+   备份坏了，`migrations` 表本身也在备份里。
+
+验证方式不是"文件存在"，而是：dump 一份带单引号邮箱、带双引号+反斜杠昵称、带换行
+描述、带小数价格的库 → 清空 → 回放 → 逐字段比对一致。
+
 ---
 
 ## 11. 测试
 
 ### 11.1 现状
 
-**358 个用例 / 1804 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；此后新增的用例只跑过 SQLite）。
+**379 个用例 / 1876 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；此后新增的用例只跑过 SQLite）。
 
 ```bash
 php artisan test --compact          # 全量
@@ -1566,6 +1604,10 @@ vendor/bin/phpunit tests/Feature/PanelFlowTest.php
 | `Feature/RefundAndReferralTest.php` | 11 | 退款进余额并留痕、不能重复退、未支付不能退、退款后不能改回 paid、非管理员 403、退款后不再是当前套餐；邀请返现按比例进余额、同一订单只发一次、比例为 0 不发、自己推荐自己不返、无推荐人不返 |
 | `Feature/NodeTrafficCapTest.php` | 7 | 上报累加节点计数器、重放不累加、超限节点不进订阅、超限节点拿到空账户表、未超限仍正常下发、`cap = 0` 不限量、后台展示已用与百分比 |
 | `Feature/QuotaPeriodTest.php` | 9 | 下单按套餐写入重置时刻、无周期则清空、续费时重置点跟着叠加上去、到点清零、未到点不动、过期账户不重置、跨多个周期推到未来、重置清空提醒标记、订阅轮询触发重置 |
+| `Feature/NodeLatencyTest.php` | 6 | 可达写延迟、连不上仍标记"测过"、停用节点跳过、`--node` 只测一个、`--dry-run` 不写库、后台暴露延迟 |
+| `Feature/BackupTest.php` | 6 | 生成备份文件、dump 含 users 与种子数据、跳过 cache/sessions、`--keep=2` 只留两份、`--dry-run` 不写文件、gzip 压缩 |
+| `Feature/TicketMailTest.php` | 5 | 客服回复发信给工单所有者、正文转义且保留换行、未配 SMTP 不发、用户回复不发、邮件炸了也不丢回复 |
+| `Unit/NodeLatencyProbeTest.php` | 4 | 成功返回连接器值、失败返回 null、空主机不连接、端口越界不连接 |
 | `Feature/InstallerTest.php` | 18 | 安装器校验、指纹、锁、CSRF、版本下限、环境未就绪拒绝提交 |
 | `Feature/AdminFormsTest.php` | 14 | 后台改用户不清空未提交字段、搜索通配符与长度、金额上限、`activePlanName` 过期判定 |
 | `Feature/InstallerHardeningTest.php` | 14 | 令牌不被陌生人覆盖、可见的 `site_url`、半装识别与重建、打包校验失败即非零退出、发布包排除表、切库后重建缓存驱动 |
@@ -1843,7 +1885,7 @@ vendor/bin/pint --format agent
 | 项目 | 状态 |
 | --- | --- |
 | 支付 | **模拟**。点确认即置为已支付并发流量，未接任何网关 |
-| 工单 | 已接入（用户端 + 后台）。**没有**附件、站内通知、客服分配、未读标记；回复不会发邮件提醒 |
+| 工单 | 已接入（用户端 + 后台）。客服回复会**发邮件给用户**；用户追问不通知客服。**没有**附件、客服分配、未读标记 |
 | 密码找回 | 已接入（`Password` broker + 自己的中文邮件）；**没有**"当前密码确认"式的自助改密页面，改密码只能走邮件链接或后台改 |
 | 邮件发送 | 同步发送，**没有队列重试**（`jobs` 表空转）。SMTP 挂掉就是这一封没发出去，用户得自己重发 |
 | 节点延迟探测 | **没有**。只有 `nodes.load` 这个人工/外部写入的负载值 |
@@ -1872,7 +1914,7 @@ vendor/bin/pint --format agent
 | 节点重载 | 变更时 `systemctl restart xray`，有 1 秒级中断；没有走 `xray api` 热增删用户。重启后会校验 `is-active`，没起来就回滚上一份配置 |
 | 节点自报地址 | 取请求 IP，容器/NAT/CDN 后面可能上报私网地址；用 `NODE_HOST=…` 覆盖，后台会给内网地址打标记 |
 | 节点端外网依赖 | 安装脚本要能访问 Xray 的下载源。GitHub 不通时用 `PANEL_XRAY_*`（见 `.env.example`）指向镜像，或用 `XRAY_VERSION` + `XRAY_DOWNLOAD_BASE` 环境变量覆盖 |
-| 节点健康 | 只有 `last_seen_at` 心跳 + **掉线邮件告警**（`panel:alert-offline`，需 cron）。**没有** CPU / 连接数 / 延迟采集，也没有"节点负载过高"告警 |
+| 节点健康 | `last_seen_at` 心跳 + **掉线邮件告警**（`panel:alert-offline`）+ **TCP 延迟**（`panel:check-latency`，见 §10.16）。**没有** CPU / 连接数采集，也没有"节点负载过高"告警；延迟是"面板到节点"的，不是"客户到节点"的 |
 | 套餐权益 | `device_limit` / `speed_limit_mbps` **只展示，节点端不强制**。Xray 没有按用户限速/限设备的原生能力，要做得上 tc / nftables 或改内核，属于节点侧工程 |
 | 节点删除 | 删掉节点行后，agent 会收到 401/403；**连续 5 次（约 5 分钟）后自停并禁用自己**，不用再手动 `systemctl disable`。想彻底清理仍需上机删 `/etc/aero-node` |
 | 一台机器多节点 | **不支持**：`/etc/aero-node`、`aero-node.service`、Xray 的 10085 端口都是单实例的 |
@@ -1935,6 +1977,8 @@ vendor/bin/pint --format agent
 | 退款 / 邀请返现 | `Admin\OrderController::refund()` + `PlanActivation::rewardReferrer()`，见 §10.12 |
 | 节点流量上限 | `Node::isOverCap()` + `SubscriptionLinkBuilder` + `NodeUserDirectory`，见 §10.14 |
 | 套餐配额周期 | `plans.quota_reset_days` + `App\Support\QuotaPeriod`，见 §10.15 |
+| 节点延迟 | `app/Services/NodeLatencyProbe.php` + `panel:check-latency`，见 §10.16 |
+| 数据库备份 | `app/Console/Commands/BackupDatabase.php`，见 §10.17 |
 | 定时调度 | `routes/console.php`（两条可选任务） |
 | 版本号与更新源 | `config/panel.php` 的 `version` / `update`，见 §10.6 |
 | Inertia 页面目录 | `config/inertia.php`（`resources/js/Pages` 的大小写，见 §13.3） |

@@ -191,4 +191,20 @@ return [
         'staging' => storage_path('app/updates'),
     ],
 
+    /*
+    |--------------------------------------------------------------------------
+    | Database Backup
+    |--------------------------------------------------------------------------
+    |
+    | `panel:backup` 写出的文件放在 `directory`，`keep` 是保留份数（按修改时间
+    | 留最新的几份）。目录别指到会被发布包覆盖的路径上，否则更新一次备份就没了。
+    |
+    */
+
+    'backup' => [
+        'directory' => storage_path('app/backups'),
+
+        'keep' => (int) env('PANEL_BACKUP_KEEP', 7),
+    ],
+
 ];

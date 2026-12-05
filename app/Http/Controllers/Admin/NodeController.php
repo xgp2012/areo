@@ -50,6 +50,9 @@ class NodeController extends Controller
                 'traffic_used_bytes' => $node->traffic_used_bytes,
                 'traffic_cap_percent' => $node->trafficCapPercent(),
                 'over_cap' => $node->isOverCap(),
+                // 面板到节点的 TCP 握手耗时；null = 还没测过或连不上。
+                'latency_ms' => $node->latency_ms,
+                'latency_checked_at' => $node->latency_checked_at?->toIso8601String(),
                 'is_active' => $node->is_active,
                 'sort' => $node->sort,
                 // Liveness comes from the agent's minute-by-minute poll.

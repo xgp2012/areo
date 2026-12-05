@@ -32,6 +32,9 @@ class Node extends Model
         'load',
         'traffic_cap_gb',
         'traffic_used_bytes',
+        // 面板到节点的一次 TCP 握手耗时，由 panel:check-latency 写入。
+        'latency_ms',
+        'latency_checked_at',
         'is_active',
         'last_seen_at',
         'offline_notified_at',
@@ -52,6 +55,8 @@ class Node extends Model
         'load' => 'integer',
         'traffic_cap_gb' => 'integer',
         'traffic_used_bytes' => 'integer',
+        'latency_ms' => 'integer',
+        'latency_checked_at' => 'datetime',
         'sort' => 'integer',
         'last_seen_at' => 'datetime',
         // 掉线告警标记：恢复后再掉线才会重新告警。

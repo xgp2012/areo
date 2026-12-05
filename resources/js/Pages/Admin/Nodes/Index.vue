@@ -211,6 +211,75 @@ const capUsedLabel = (node) => `已用 ${formatBytes(node.traffic_used_bytes)}`;
 const capLimitLabel = (node) =>
     capLimited(node) ? formatBytes(Number(node.traffic_cap_gb) * 1024 ** 3) : '不限量';
 
+/* 延迟口径：80 ms 以内算正常，200 ms 以内偏慢，再高就是红线。
+   面板到节点的 TCP 握手耗时，探测时间由后端写入，前端只读。 */
+const latencyTone = (ms) => {
+    const value = Number(ms);
+
+    if (value <= 80) {
+        return 'lat-fast';
+    }
+
+    return value <= 200 ? 'lat-mid' : 'lat-slow';
+};
+
+/** 三态：有数字 = 测通了；null + 有检测时间 = 测过但连不上；两个都空 = 从没测过。 */
+const latencyState = (node) => {
+    if (node.latency_ms === null || node.latency_ms === undefined) {
+        return node.latency_checked_at
+            ? { cls: 'lat-slow', label: '连不上', ok: false }
+            : { cls: 'lat-none', label: '未测', ok: false };
+    }
+
+    return {
+        cls: latencyTone(node.latency_ms),
+        label: `${Math.round(Number(node.latency_ms))} ms`,
+        ok: true,
+    };
+};
+
+/** 探测时间只做“多久之前”的粗读，绝对时刻对排查没有帮助。 */
+const relativeTime = (iso) => {
+    if (! iso) {
+        return '';
+    }
+
+    const at = new Date(iso);
+
+    if (Number.isNaN(at.getTime())) {
+        return '';
+    }
+
+    const seconds = Math.max(0, Math.round((Date.now() - at.getTime()) / 1000));
+
+    if (seconds < 60) {
+        return '刚刚';
+    }
+
+    if (seconds < 3600) {
+        return `${Math.round(seconds / 60)} 分钟前`;
+    }
+
+    if (seconds < 86400) {
+        return `${Math.round(seconds / 3600)} 小时前`;
+    }
+
+    return `${Math.round(seconds / 86400)} 天前`;
+};
+
+/** 上报面板的一行延迟：测通时带上“多久之前”，连不上与未测只说结论。 */
+const latencyReport = (node) => {
+    const { label, ok } = latencyState(node);
+
+    if (! ok) {
+        return label;
+    }
+
+    const when = relativeTime(node.latency_checked_at);
+
+    return when ? `${label}（${when}）` : label;
+};
+
 const activeCount = computed(() => props.nodes.filter((n) => n.is_active).length);
 
 /* Traffic reporting credentials are revealed on demand so the token is not
@@ -1003,6 +1072,7 @@ const seenLabel = (node) => {
                                 <th scope="col" class="load-col">负载</th>
                                 <th scope="col" class="num">倍率</th>
                                 <th scope="col" class="cap-col">流量</th>
+                                <th scope="col" class="lat-col">延迟</th>
                                 <th scope="col">状态</th>
                                 <th scope="col">在线</th>
                                 <th scope="col" class="num">操作</th>
@@ -1063,6 +1133,18 @@ const seenLabel = (node) => {
                                         </div>
                                     </td>
 
+                                    <td class="lat-col">
+                                        <span class="data lat-value" :class="latencyState(node).cls">
+                                            {{ latencyState(node).label }}
+                                        </span>
+                                        <span
+                                            v-if="relativeTime(node.latency_checked_at)"
+                                            class="lat-when"
+                                        >
+                                            {{ relativeTime(node.latency_checked_at) }}
+                                        </span>
+                                    </td>
+
                                     <td>
                                         <span :class="healthOf(node.health).cls">{{ healthOf(node.health).label }}</span>
                                         <span v-if="! node.is_active" class="badge off-badge">已停用</span>
@@ -1102,7 +1184,7 @@ const seenLabel = (node) => {
                                      above, `node` was undefined and the whole page failed
                                      to render. -->
                                 <tr v-if="reportingId === node.id" class="report-row">
-                                    <td colspan="9">
+                                    <td colspan="10">
                                         <div class="report">
                                             <p class="report-note">
                                                 节点脚本用这里的地址与密钥上报流量，数值为字节增量。请在服务端妥善保管，泄露后请编辑节点以轮换。
@@ -1119,6 +1201,10 @@ const seenLabel = (node) => {
                                             <p class="cap-report" :class="{ 'cap-over': node.over_cap }">
                                                 流量：{{ capUsedLabel(node) }} / <template v-if="capLimited(node)">上限
                                                 {{ capLimitLabel(node) }}（{{ capPercent(node) }}%）</template><template v-else>不限量</template>
+                                            </p>
+
+                                            <p class="lat-report">
+                                                延迟：<span class="data" :class="latencyState(node).cls">{{ latencyReport(node) }}</span>
                                             </p>
 
                                             <dl class="report-facts">
@@ -1197,7 +1283,7 @@ const seenLabel = (node) => {
                             </template>
 
                             <tr v-if="nodes.length === 0">
-                                <td colspan="9" class="empty">
+                                <td colspan="10" class="empty">
                                     <p class="empty-text">还没有任何节点。先创建一条线路，客户端才能订阅。</p>
                                     <button type="button" class="btn btn-ghost btn-sm" @click="openCreate">
                                         新增节点
@@ -1597,6 +1683,51 @@ const seenLabel = (node) => {
 
 .cap-report.cap-over {
     color: var(--color-danger);
+}
+
+/* 延迟：数字按质量分三档，连不上走红，未测保持灰，读起来像仪表读数。 */
+.lat-col {
+    width: 7rem;
+    min-width: 5.5rem;
+    white-space: nowrap;
+}
+
+.lat-value {
+    display: block;
+}
+
+.lat-when {
+    display: block;
+    font-size: 0.6875rem;
+    color: var(--color-faint);
+    white-space: nowrap;
+}
+
+.lat-fast {
+    color: var(--color-paper);
+}
+
+.lat-mid {
+    color: var(--color-warn);
+}
+
+.lat-slow {
+    color: var(--color-danger);
+}
+
+.lat-none {
+    color: var(--color-faint);
+}
+
+.lat-report {
+    margin: 0;
+    font-size: 0.75rem;
+    line-height: 1.5;
+    color: var(--color-muted);
+}
+
+.lat-report .data {
+    font-size: 0.75rem;
 }
 
 .num {

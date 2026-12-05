@@ -3,13 +3,17 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
+use App\Mail\TicketReply;
 use App\Models\Ticket;
 use App\Models\TicketMessage;
+use App\Support\MailSettings;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Mail;
 use Inertia\Inertia;
 use Inertia\Response;
+use Throwable;
 
 /**
  * 后台工单：列表、详情、回复、改状态。
@@ -93,6 +97,27 @@ final class TicketController extends Controller
                 'body' => $data['body'],
             ]);
         });
+
+        /*
+         * 邮件必须在事务**提交之后**发，而且整段吞掉异常：
+         *  - 提交之前发，邮件可能先到、回复却因为回滚没落库，用户点进来是空的；
+         *  - SMTP 挂了只该影响这一封信，不能把管理员刚写完的答复一起弄丢（消息
+         *    已经存好了），也不该让他看到 500 之后再手忙脚乱地重发一遍。
+         * 所以：失败只 `report()` 进日志，页面照常回「已回复」。
+         */
+        $owner = $ticket->user;
+
+        if ($owner !== null && MailSettings::isConfigured()) {
+            try {
+                Mail::to((string) $owner->email)->send(new TicketReply(
+                    $ticket,
+                    $data['body'],
+                    url(route('tickets.show', $ticket, false)),
+                ));
+            } catch (Throwable $exception) {
+                report($exception);
+            }
+        }
 
         return back()->with('success', '已回复用户。');
     }
