@@ -147,6 +147,7 @@ jobs:
         run: |
           mkdir -p _site
           cp updates-site/index.html _site/
+          cp updates-site/releases.json _site/
           cp -r updates-site/api _site/
           cp -r updates-site/releases _site/
 
