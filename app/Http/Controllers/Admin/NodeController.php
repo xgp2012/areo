@@ -5,9 +5,11 @@ namespace App\Http\Controllers\Admin;
 use App\Http\Controllers\Controller;
 use App\Models\Node;
 use App\Services\NodeProvisioner;
+use App\Support\NodeProtocol;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 use Inertia\Inertia;
 use Inertia\Response;
 
@@ -26,6 +28,15 @@ class NodeController extends Controller
                 'host' => $node->host,
                 'port' => $node->port,
                 'method' => $node->method,
+                // 协议决定客户端拿到 ss:// 还是 vless://，也决定下面几个字段有没有值。
+                'protocol' => $node->protocol,
+                'link_scheme' => $node->linkScheme(),
+                'reality_public_key' => $node->reality_public_key,
+                'reality_short_id' => $node->reality_short_id,
+                'reality_dest' => $node->reality_dest,
+                'reality_server_names' => $node->reality_server_names,
+                // 私钥不出现在这里，也已被 Node::$hidden 挡住序列化。
+                'ws_path' => $node->ws_path,
                 'rate' => $node->rate,
                 'load' => $node->load,
                 'health' => $node->health(),
@@ -43,6 +54,7 @@ class NodeController extends Controller
                 'report_token' => $node->password,
                 'report_url' => route('api.nodes.traffic', $node),
             ]),
+            'protocols' => NodeProtocol::options(),
             'groups' => Node::query()->distinct()->pluck('group'),
             /*
              * 一键安装挑了什么，得让运营者看得见：命令里只有令牌，看不出端口
@@ -66,7 +78,10 @@ class NodeController extends Controller
             'group' => ['required', 'string', 'max:32'],
             'country_code' => ['required', 'string', 'size:2'],
             'port' => ['required', 'integer', 'min:1', 'max:65535'],
-            'method' => ['required', 'string', 'max:32'],
+            'method' => ['nullable', 'string', 'max:32'],
+            'protocol' => ['nullable', 'string', Rule::in(NodeProtocol::keys())],
+            'reality_dest' => ['nullable', 'string', 'max:120', 'required_if:protocol,'.NodeProtocol::VLESS_REALITY],
+            'ws_path' => ['nullable', 'string', 'max:64', 'regex:/^\//', 'required_if:protocol,'.NodeProtocol::VLESS_WS],
         ]);
 
         $token = $this->provisioner->issue($data, $request->user());
@@ -82,15 +97,22 @@ class NodeController extends Controller
      *
      * 端口、名称、加密方式都由面板挑好，国家码留成 XX 占位，等服务器注册时
      * 用它自己探测到的国家补上——运营者少一次输入，也少一次填错的机会。
+     * 唯一可选的参数是协议：REALITY 的端口与伪装目标与 shadowsocks 不同，
+     * 不能都按一个默认值发。
      */
     public function quickProvision(Request $request): RedirectResponse
     {
-        $token = $this->provisioner->issue($this->provisioner->quickDefaults(), $request->user());
+        $data = $request->validate([
+            'protocol' => ['nullable', 'string', Rule::in(NodeProtocol::keys())],
+        ]);
+
+        $defaults = $this->provisioner->quickDefaults($data['protocol'] ?? null);
+        $token = $this->provisioner->issue($defaults, $request->user());
 
         return back()
             ->with(
                 'success',
-                '安装命令已生成，自动分配端口 '.$token->port.'，'
+                '安装命令已生成，自动分配端口 '.$token->port.'（'.NodeProtocol::label($token->protocol).'），'
                     .NodeProvisioner::TOKEN_TTL_MINUTES.' 分钟内有效。',
             )
             ->with('install_command', $this->provisioner->command($token, $request->getSchemeAndHttpHost()))
@@ -99,12 +121,19 @@ class NodeController extends Controller
                 'name' => $token->name,
                 'port' => $token->port,
                 'method' => $token->method,
+                'protocol' => $token->protocol,
             ]);
     }
 
     public function store(Request $request): RedirectResponse
     {
-        Node::create($this->validated($request));
+        $data = $this->validated($request);
+
+        // 老表单不带协议，按默认值落库，不能因为缺字段就把节点建成半成品。
+        $data['protocol'] ??= NodeProtocol::SHADOWSOCKS;
+        $data['method'] ??= (string) config('panel.node.default_method', 'aes-256-gcm');
+
+        Node::create($data);
 
         return back()->with('success', '节点已创建。');
     }
@@ -154,7 +183,12 @@ class NodeController extends Controller
             'country_code' => ['required', 'string', 'size:2'],
             'host' => ['required', 'string', 'max:120'],
             'port' => ['required', 'integer', 'min:1', 'max:65535'],
-            'method' => ['required', 'string', 'max:32'],
+            // 加密方式只对 shadowsocks 有意义；VLESS 节点留空即沿用列默认值。
+            'method' => ['nullable', 'string', 'max:32'],
+            'protocol' => ['nullable', 'string', Rule::in(NodeProtocol::keys())],
+            'reality_dest' => ['nullable', 'string', 'max:120', 'required_if:protocol,'.NodeProtocol::VLESS_REALITY],
+            'reality_server_names' => ['nullable', 'string', 'max:255'],
+            'ws_path' => ['nullable', 'string', 'max:64', 'regex:/^\//', 'required_if:protocol,'.NodeProtocol::VLESS_WS],
             'rate' => ['nullable', 'integer', 'min:1', 'max:10000'],
             'load' => ['nullable', 'integer', 'min:0', 'max:100'],
             'traffic_cap_gb' => ['nullable', 'integer', 'min:0'],

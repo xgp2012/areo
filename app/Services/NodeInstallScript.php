@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\NodeProvisionToken;
+use App\Support\NodeProtocol;
 
 /**
  * Renders the `curl … | bash` installer for a fresh node server.
@@ -30,6 +31,8 @@ final class NodeInstallScript
             '__NODE_NAME__' => $this->singleQuoteSafe($token->name),
             '__NODE_PORT__' => (string) $token->port,
             '__NODE_METHOD__' => $this->singleQuoteSafe($token->method),
+            '__NODE_PROTOCOL__' => $this->singleQuoteSafe(NodeProtocol::label($token->protocol)),
+            '__NODE_REALITY__' => $token->protocol === NodeProtocol::VLESS_REALITY ? '1' : '0',
             '__XRAY_INSTALL_SCRIPT__' => $this->singleQuoteSafe((string) config('panel.node.install_script')),
             '__XRAY_DOWNLOAD_BASE__' => $this->singleQuoteSafe((string) config('panel.node.download_base')),
             '__XRAY_RELEASE_API__' => $this->singleQuoteSafe((string) config('panel.node.release_api')),
@@ -60,6 +63,12 @@ PROVISION_TOKEN='__TOKEN__'
 NODE_NAME='__NODE_NAME__'
 NODE_PORT='__NODE_PORT__'
 NODE_METHOD='__NODE_METHOD__'
+NODE_PROTOCOL='__NODE_PROTOCOL__'
+NODE_IS_REALITY='__NODE_REALITY__'
+
+# 加密方式只对 shadowsocks 有意义；VLESS 节点打印它是误导。
+NODE_LABEL="$NODE_PROTOCOL"
+[ "$NODE_IS_REALITY" = "1" ] || NODE_LABEL="$NODE_LABEL / $NODE_METHOD"
 
 # Where the kernel comes from. Overridable so a mirror can be used without
 # editing this file, because GitHub is not reachable from every server.
@@ -93,6 +102,15 @@ case "$PANEL_URL" in
         warn "面板地址不是 HTTPS，安装令牌与上报密钥可能被窃听。"
         ;;
 esac
+
+# REALITY 最不显眼的端口就是 443，而 443 常常已经给了 nginx 或别的服务。
+# 这里只警告不阻断：占用方可能是可以腾走的，硬失败会让运营者以为装不上。
+if [ "$NODE_IS_REALITY" = "1" ] && command -v ss >/dev/null 2>&1; then
+    if ss -lntH "sport = :${NODE_PORT}" 2>/dev/null | grep -q .; then
+        warn "端口 ${NODE_PORT} 已被占用：$(ss -lntH "sport = :${NODE_PORT}" 2>/dev/null | head -n1)"
+        warn "REALITY 需要独占这个端口，否则 Xray 起不来、节点会一直显示离线。"
+    fi
+fi
 
 # --------------------------------------------------------------------------
 # Packages. Every call is fed /dev/null because this script itself arrives on
@@ -223,7 +241,7 @@ XRAY_API=$(printf '%s' "$RESPONSE" | jq -r '.xray_api // empty')
 [ -n "$NODE_ID" ] && [ -n "$REPORT_TOKEN" ] && [ -n "$REPORT_URL" ] && [ -n "$USERS_URL" ] \
     || die "面板响应缺少必要字段：$RESPONSE"
 
-log "节点已注册：#${NODE_ID} ${NODE_NAME}（端口 ${NODE_PORT} / ${NODE_METHOD}）"
+log "节点已注册：#${NODE_ID} ${NODE_NAME}（端口 ${NODE_PORT} / ${NODE_LABEL}）"
 log "面板记录的地址：${NODE_HOST_REPORTED}"
 log "地址不对（CDN / 反代后面很常见）时：用 NODE_HOST=你的域名 重跑，或直接在后台改该节点的「主机」。"
 
@@ -453,7 +471,7 @@ systemctl restart aero-node
 # --------------------------------------------------------------------------
 log "安装完成。"
 log "  节点：#${NODE_ID} ${NODE_NAME}"
-log "  地址：${NODE_HOST_REPORTED}   端口：${NODE_PORT}（${NODE_METHOD}）"
+log "  地址：${NODE_HOST_REPORTED}   端口：${NODE_PORT}（${NODE_LABEL}）"
 log "  服务：systemctl status aero-node / journalctl -u aero-node -f"
 log "  面板会在 1 分钟内把该节点标记为在线。"
 BASH;

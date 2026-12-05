@@ -307,6 +307,9 @@ node_provision_tokens  一次性安装令牌，兑换后写 used_at 并指向新
 | `load` | 0–100 的负载值，`health()` 据此分三档：>=85 拥塞 / >=60 繁忙 / 其它通畅 |
 | `rate` | 倍率（100 = 1.0x） |
 | `last_seen_at` | agent 每次拉账户列表时由面板写入；`isOnline()` = 3 分钟内有心跳 |
+| `protocol` | `shadowsocks`（默认）/ `vless-reality` / `vless-ws`，决定生成哪个 inbound，见 §10.9 |
+| `reality_*` | REALITY 的私钥 / 公钥 / short id / 伪装目标 / SNI 列表，由面板在创建时生成，见 §10.9 |
+| `ws_path` | VLESS + WebSocket 的路径，默认 `/aero` |
 
 `load` 是人工/外部写入的负载值，`last_seen_at` 才是**真实的存活信号**：后台「在线」
 读的就是它，`load` 依旧是手工维护（没有延迟探测，见 §14）。
@@ -1150,13 +1153,45 @@ git tag v1.0.2 && git push origin v1.0.2
 `set_time_limit(0)` 是必须的——含 `vendor` 的包近七千个文件，30 秒的默认上限会把请求砍在中间，
 留下一个一半新一半旧的站点。
 
+### 10.9 节点协议
+
+`nodes.protocol` 决定面板生成哪个 inbound、客户端拿到哪种 URI。三种协议共用同一套
+账户下发、流量计量与心跳：per-account 统计键始终是 `users.uuid`（shadowsocks 里当
+`email`，VLESS 里既当 `id` 也当 `email`），所以 `traffic_logs` 的计量口径不随协议变。
+
+| protocol | inbound | 传输 | 客户端 URI |
+| --- | --- | --- | --- |
+| `shadowsocks`（默认） | `ss-in`，`settings.method` + `password` | tcp + udp | `ss://base64url(method:secret)@host:port#name` |
+| `vless-reality` | `vless-in`，`flow: xtls-rprx-vision` | **仅 tcp** | `vless://uuid@host:port?security=reality&sni=…&pbk=…&sid=…&flow=xtls-rprx-vision` |
+| `vless-ws` | `vless-in`，无 flow | ws | `vless://uuid@host:port?security=none&type=ws&path=…` |
+
+REALITY 的密钥对由**面板**生成（`Node::generateRealityKeypair()`，libsodium 的
+X25519，base64url 无 padding，与 `xray x25519` 输出同格式），在 `Node` 的
+`creating` / `updating` 钩子里落库。这样订阅链接在节点第一次轮询之前就能带上
+`pbk`，节点端不需要回报任何密钥。
+
+四条不变量，改动时别破坏：
+
+1. **`serverNames` / `shortIds` 必须是 JSON 数组**。写成字符串 Xray 直接拒绝启动，
+   而失败只发生在节点上（`xray run -test` 拦得住，但报错不会回到面板）。
+2. **私钥不进 props、也不进序列化**：`Node::$hidden` 挡住了 `reality_private_key`，
+   后台只展示公钥与 short id。拿到私钥的人可以冒充这台节点。
+3. **`NodeConfigBuilder` 是纯函数**：缺密钥时抛异常，而不是顺手生成并写库 —— 一次
+   GET 轮询不该产生写入，而且悄悄换掉私钥会让已发出的 `pbk` 全部失效。
+4. **`reality_dest` 是必填**（`required_if:protocol,vless-reality`）。默认值只从
+   `quickDefaults()` 与模型钩子进来，表单里必须显式给出。
+
+REALITY 的端口：`quickDefaults('vless-reality')` 从 **443** 起找空闲端口，因为
+"非常规端口上的 TLS"本身就是个特征。安装脚本用 `ss -lntH` 检查该端口是否已被占用
+并给出警告（不阻断：占用方可能是可以腾走的 nginx）。
+
 ---
 
 ## 11. 测试
 
 ### 11.1 现状
 
-**226 个用例 / 1158 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；此后新增的用例只跑过 SQLite）。
+**237 个用例 / 1253 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；此后新增的用例只跑过 SQLite）。
 
 ```bash
 php artisan test --compact          # 全量
@@ -1178,7 +1213,8 @@ vendor/bin/phpunit tests/Feature/PanelFlowTest.php
 | `Feature/PlanNodeAssignmentTest.php` | 7 | 订阅只输出套餐线路、空勾选回落全部、无套餐账户、只挂停用节点、后台勾选与清空、非法 node_id、套餐页可选项 |
 | `Feature/ReportingTest.php` | 7 | 30 天曲线按天求和、曲线与合计一致、展示时区分桶、`recorded_on` 时区、空账户、收入曲线按本地日分桶、**图表不得逐行取流量**（只允许聚合查询） |
 | `Feature/InstallerResumeTest.php` | 5 | 断点续装的三种分支 |
-| `Unit/NodeConfigBuilderTest.php` | 4 | 每个账户一个 client、`stats`/`policy` 编码成对象而非数组、API 只听 127.0.0.1、空账户仍生成合法配置 |
+| `Unit/NodeConfigBuilderTest.php` | 7 | 每个账户一个 client、`stats`/`policy` 编码成对象而非数组、API 只听 127.0.0.1、空账户仍生成合法配置；REALITY 的 `realitySettings`（`serverNames`/`shortIds` 必须是数组）、WebSocket 的 `wsSettings.path`、空账户在三种协议下都合法 |
+| `Feature/NodeProtocolTest.php` | 8 | 三种协议的订阅 URI（`ss://` 与 `vless://` 的 `pbk`/`sid`/`sni`/`flow`/`path`）、后台建 REALITY 节点且私钥不出现在 props、WebSocket 节点带自己的 path、非法协议被拒、一键安装把协议带进令牌、REALITY 节点必须有 `dest` |
 | `Feature/InstallerRecoveryTest.php` | 3 | 半成品库的识别与清理 |
 | `Feature/TokenRotationTest.php` | 3 | 节点上报密钥轮换、订阅令牌轮换、不能重置他人令牌 |
 | `Unit/FormatTest.php` | 15 | 3 个方法 + 数据提供用例：字节/容量格式化，含整百、整千等边界 |
@@ -1460,7 +1496,12 @@ vendor/bin/pint --format agent
 | 发布包体积 | 约 9 MB，整包替换，没有增量更新 |
 | 节点端操作系统 | **只支持 Linux + systemd**（apt / dnf / yum）。Alpine、无 systemd 的容器、Windows 都不支持 |
 | 节点端内核 | **只有 Xray**。ss-libev / ss-rust 没有按用户统计，装上也报不出用量 |
-| 节点端加密方式 | 面板用 `users.secret`（32 位随机串）当密码，所以 **`2022-blake3-*` 系列会起不来**（Xray 要求 base64 密钥）。可用：`aes-256-gcm` / `aes-128-gcm` / `chacha20-ietf-poly1305` |
+| 节点端加密方式 | **仅 Shadowsocks 用到**。面板用 `users.secret`（32 位随机串）当密码，所以 **`2022-blake3-*` 系列会起不来**（Xray 要求 base64 密钥）。可用：`aes-256-gcm` / `aes-128-gcm` / `chacha20-ietf-poly1305` |
+| 节点端协议 | `shadowsocks` / `vless-reality` / `vless-ws`，按节点选。**REALITY 与 WebSocket 都没有 UDP**，需要 UDP 的客户仍要走 Shadowsocks 节点 |
+| REALITY 伪装目标 | 由运营者选，面板只给一个默认 `www.microsoft.com:443`。**没有可用性检测**：`dest` 挂掉或证书换了不会有人告诉你，只有客户端连不上 |
+| REALITY 端口 | 默认 443 且需独占。安装脚本只**警告**端口被占，不阻断；装完发现 Xray 起不来要靠 `journalctl -u xray` |
+| REALITY 密钥轮换 | **没有单独入口**。重新生成密钥只能改协议或手工改库，而已发出的订阅链接会立即失效（`pbk` 变了） |
+| 订阅格式 | 只输出 `ss://` 与 `vless://` 两种 URI，**没有** Clash / sing-box 专用配置 |
 | 节点重载 | 变更时 `systemctl restart xray`，有 1 秒级中断；没有走 `xray api` 热增删用户。重启后会校验 `is-active`，没起来就回滚上一份配置 |
 | 节点自报地址 | 取请求 IP，容器/NAT/CDN 后面可能上报私网地址；用 `NODE_HOST=…` 覆盖，后台会给内网地址打标记 |
 | 节点端外网依赖 | 安装脚本要能访问 Xray 的下载源。GitHub 不通时用 `PANEL_XRAY_*`（见 `.env.example`）指向镜像，或用 `XRAY_VERSION` + `XRAY_DOWNLOAD_BASE` 环境变量覆盖 |
@@ -1501,6 +1542,7 @@ vendor/bin/pint --format agent
 | 节点安装命令 / 令牌 | `app/Services/NodeProvisioner.php` + `Admin\NodeController::provision()` |
 | 节点安装脚本（bash） | `app/Services/NodeInstallScript.php` |
 | 节点下发的 Xray 配置 | `app/Services/NodeConfigBuilder.php` |
+| 节点协议（可选值与提示文案） | `app/Support/NodeProtocol.php`，见 §10.9 |
 | 节点账户列表 | `app/Services/NodeUserDirectory.php` + `Api\NodeUserListController.php` |
 | 套餐划线路 | `Admin\PlanController` + `resources/js/Pages/Admin/Plans/Index.vue` |
 | 一键安装节点 | `NodeProvisioner::quickDefaults()` + `Admin\NodeController::quickProvision()` |

@@ -6,6 +6,7 @@ use App\Models\Node;
 use App\Models\NodeProvisionToken;
 use App\Models\User;
 use App\Support\CountryNames;
+use App\Support\NodeProtocol;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -41,11 +42,20 @@ final class NodeProvisioner
      * holds yet, so two quick installs cannot land on the same port and leave
      * one of them silently unbindable.
      *
-     * @return array{name:string,group:string,country_code:string,port:int,method:string}
+     * REALITY starts at 443 rather than the shadowsocks base port: TLS on an
+     * unusual port is itself a fingerprint, and 443 is what a client's SNI
+     * camouflage looks like it belongs on. If something already holds 443 the
+     * search simply continues upwards.
+     *
+     * @return array{name:string,group:string,country_code:string,port:int,method:string,protocol:string,reality_dest:?string,ws_path:?string}
      */
-    public function quickDefaults(): array
+    public function quickDefaults(?string $protocol = null): array
     {
-        $base = (int) config('panel.node.port_base', 8388);
+        $protocol = NodeProtocol::isKnown($protocol) ? $protocol : NodeProtocol::SHADOWSOCKS;
+
+        $base = $protocol === NodeProtocol::VLESS_REALITY
+            ? 443
+            : (int) config('panel.node.port_base', 8388);
 
         $takenPorts = Node::query()->pluck('port')->map(fn (int|string|null $port): int => (int) $port)->all();
         $port = $base;
@@ -69,14 +79,23 @@ final class NodeProvisioner
             'country_code' => 'XX',
             'port' => $port,
             'method' => (string) config('panel.node.default_method', 'aes-256-gcm'),
+            'protocol' => $protocol,
+            'reality_dest' => $protocol === NodeProtocol::VLESS_REALITY
+                ? (string) config('panel.node.reality_dest', 'www.microsoft.com:443')
+                : null,
+            'ws_path' => $protocol === NodeProtocol::VLESS_WS ? '/aero' : null,
         ];
     }
 
     /**
-     * @param  array{name:string,group:string,country_code:string,port:int,method:string}  $attributes
+     * @param  array{name:string,group:string,country_code:string,port:int,method:string,protocol?:string,reality_dest?:?string,ws_path?:?string}  $attributes
      */
     public function issue(array $attributes, ?User $creator = null): NodeProvisionToken
     {
+        $protocol = NodeProtocol::isKnown($attributes['protocol'] ?? null)
+            ? (string) $attributes['protocol']
+            : NodeProtocol::SHADOWSOCKS;
+
         return NodeProvisionToken::create([
             'token' => Str::random(48),
             'name' => $attributes['name'],
@@ -84,6 +103,9 @@ final class NodeProvisioner
             'country_code' => strtoupper($attributes['country_code']),
             'port' => (int) $attributes['port'],
             'method' => $attributes['method'],
+            'protocol' => $protocol,
+            'reality_dest' => $attributes['reality_dest'] ?? null,
+            'ws_path' => $attributes['ws_path'] ?? null,
             'created_by' => $creator?->id,
             'expires_at' => now()->addMinutes(self::TOKEN_TTL_MINUTES),
         ]);
@@ -142,6 +164,10 @@ final class NodeProvisioner
                 'host' => $reportedHost ?: $fallbackHost,
                 'port' => $provision->port,
                 'method' => $provision->method,
+                // 协议由令牌带过来；REALITY 的密钥对由 Node 的 creating 钩子生成。
+                'protocol' => $provision->protocol ?: NodeProtocol::SHADOWSOCKS,
+                'reality_dest' => $provision->reality_dest,
+                'ws_path' => $provision->ws_path,
                 'is_active' => true,
                 'last_seen_at' => now(),
             ]);

@@ -59,6 +59,7 @@ storage/app/install.lock
 | 流量 | 按字节计量，已用 / 总量 / 剩余 / 百分比，30 天用量序列，超额与到期状态判断 |
 | 上报 | 节点通过 `POST /api/nodes/{id}/traffic` 推送用量增量，累加到账户并写入日志 |
 | 节点 | 分组、地区、负载、倍率、启用状态；订阅链接只输出启用节点 |
+| 节点协议 | 按节点选择：**Shadowsocks**（默认，支持 UDP）、**VLESS + REALITY**（借真实站点证书伪装，抗主动探测与 SNI 封锁，仅 TCP）、**VLESS + WebSocket**（给 CDN / 反代前置用）。订阅链接按协议输出 `ss://` 或 `vless://` |
 | 节点接入 | 后台点「安装新节点」拿到一条命令，粘到一台 Linux 服务器上执行，即自动装好代理内核（Xray）与上报服务、注册上线；后台可看在线状态（见 [开发文档 §10.3](docs/DEVELOPMENT.md)） |
 | 一键安装 | 点一下直接出命令，**不用填任何字段**：端口自动挑空闲的、加密方式取全局默认、名字自动编号；节点上线后按出口 IP 自动识别国家并改名（如「香港 · 03」）。要精细控制时再展开「高级选项」 |
 | 更新系统 | 后台填更新站地址（存 `settings`，不用改 `.env`），一键检查 → 下载 → 校验 SHA-256 → 备份 → 覆盖 → 迁移。更新站是**独立部署的静态站点**（`updates-site/`），可放在任何机器或 CDN 上 |
@@ -1121,7 +1122,13 @@ innodb_default_row_format=dynamic
   单次上报限 1000 条、单账户单次限 1 TB，超限返回 422 且不写库。
 - 工单只建了表与模型，没有页面。
 - 没有邮件发送（注册不发验证信，密码找回未接入）。
-- 节点协议只做 Shadowsocks 链接输出，没有生成 Clash / V2Ray 订阅。
+- 节点协议支持 Shadowsocks / VLESS + REALITY / VLESS + WebSocket，订阅只输出
+  `ss://` 与 `vless://` 两种链接，**没有**生成 Clash / sing-box 专用订阅格式。
+- **REALITY 只走 TCP，没有 UDP**：游戏与 QUIC 会受影响，需要 UDP 的客户仍应用
+  Shadowsocks 节点。REALITY 节点默认占 443，且必须独占（nginx 让开）。
+- REALITY 的伪装目标（`dest`）需要真实可达、支持 TLS 1.3、证书覆盖 `serverNames`；
+  选错会让握手自己暴露。REALITY 密钥由面板用 libsodium 生成，与 `xray x25519`
+  输出同格式，**换密钥等于换节点**（已发出的订阅链接会全部失效）。
 - 未做队列消费者，`jobs` 表为空转。
 - **安装程序只支持 MySQL/MariaDB**（`pdo_mysql`），SQLite / PostgreSQL 虽然 Laravel
   支持，但安装页只写了 MySQL 的连接测试与建库逻辑。

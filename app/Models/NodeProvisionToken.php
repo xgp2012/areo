@@ -21,6 +21,11 @@ class NodeProvisionToken extends Model
         'country_code',
         'port',
         'method',
+        // 协议与它需要的参数：节点行在兑换时才创建，所以必须由令牌带过去，
+        // 否则注册出来的节点会退回列默认值（shadowsocks）。
+        'protocol',
+        'reality_dest',
+        'ws_path',
         'created_by',
         'node_id',
         'expires_at',

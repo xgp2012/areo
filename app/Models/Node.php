@@ -2,10 +2,12 @@
 
 namespace App\Models;
 
+use App\Support\NodeProtocol;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Support\Str;
+use RuntimeException;
 
 class Node extends Model
 {
@@ -20,6 +22,12 @@ class Node extends Model
         'password',
         'plugin',
         'plugin_opts',
+        'reality_private_key',
+        'reality_public_key',
+        'reality_short_id',
+        'reality_dest',
+        'reality_server_names',
+        'ws_path',
         'rate',
         'load',
         'traffic_cap_gb',
@@ -27,6 +35,13 @@ class Node extends Model
         'last_seen_at',
         'sort',
     ];
+
+    /**
+     * The REALITY private key is the node's identity: anyone holding it can
+     * impersonate the server. It never belongs in a JSON response, so it is
+     * hidden from serialisation as well as from the admin props.
+     */
+    protected $hidden = ['reality_private_key'];
 
     protected $casts = [
         'is_active' => 'boolean',
@@ -42,7 +57,124 @@ class Node extends Model
     {
         static::creating(function (self $node) {
             $node->password ??= Str::random(40);
+
+            // Every creation path (admin form, one-click install, seeder) gets
+            // a keypair here, so no node can exist in a half-configured state
+            // that only fails once its first client tries to connect.
+            $node->ensureRealityIdentity();
         });
+
+        // 把一台已经存在的节点从 shadowsocks 改成 REALITY 时，它还没有密钥。
+        static::updating(function (self $node) {
+            if ($node->isReality()
+                && (blank($node->reality_private_key) || blank($node->reality_public_key))) {
+                $node->ensureRealityIdentity();
+            }
+        });
+    }
+
+    public function isReality(): bool
+    {
+        return $this->protocol === NodeProtocol::VLESS_REALITY;
+    }
+
+    public function isVless(): bool
+    {
+        return NodeProtocol::isVless($this->protocol);
+    }
+
+    /** The URI scheme this node's clients will see. */
+    public function linkScheme(): string
+    {
+        return NodeProtocol::linkScheme($this->protocol);
+    }
+
+    /**
+     * The SNI list REALITY may answer for.
+     *
+     * Stored comma-separated because the panel only ever shows it as text and
+     * a JSON column would buy nothing but a cast.
+     *
+     * @return list<string>
+     */
+    public function serverNames(): array
+    {
+        $raw = (string) ($this->reality_server_names ?? '');
+
+        $names = array_values(array_filter(
+            array_map(static fn (string $name): string => trim($name), explode(',', $raw)),
+            static fn (string $name): bool => $name !== '',
+        ));
+
+        if ($names !== []) {
+            return $names;
+        }
+
+        $dest = (string) ($this->reality_dest ?: config('panel.node.reality_dest', 'www.microsoft.com:443'));
+
+        return [$this->hostOf($dest)];
+    }
+
+    public function primaryServerName(): string
+    {
+        return $this->serverNames()[0] ?? (string) config('panel.node.reality_dest', 'www.microsoft.com:443');
+    }
+
+    /**
+     * Generate the X25519 identity REALITY needs, if it does not have one.
+     *
+     * libsodium produces the same raw 32-byte scalar and public point that
+     * `xray x25519` prints, so the panel can mint the pair itself — the node
+     * never has to report it back, and the subscription link can carry `pbk`
+     * the moment the node row exists.
+     */
+    public function ensureRealityIdentity(): void
+    {
+        if (! $this->isReality()) {
+            return;
+        }
+
+        if (blank($this->reality_private_key) || blank($this->reality_public_key)) {
+            [$private, $public] = self::generateRealityKeypair();
+
+            $this->reality_private_key = $private;
+            $this->reality_public_key = $public;
+        }
+
+        $this->reality_short_id ??= bin2hex(random_bytes(4));
+        $this->reality_dest ??= (string) config('panel.node.reality_dest', 'www.microsoft.com:443');
+        $this->reality_server_names ??= $this->hostOf((string) $this->reality_dest);
+    }
+
+    /**
+     * @return array{0:string, 1:string} base64url private, base64url public
+     */
+    public static function generateRealityKeypair(): array
+    {
+        if (! function_exists('sodium_crypto_box_keypair')) {
+            throw new RuntimeException('生成 REALITY 密钥需要 PHP 的 sodium 扩展（ext-sodium）。');
+        }
+
+        $pair = sodium_crypto_box_keypair();
+
+        return [
+            self::base64Url(sodium_crypto_box_secretkey($pair)),
+            self::base64Url(sodium_crypto_box_publickey($pair)),
+        ];
+    }
+
+    /** REALITY expects base64url without padding, not standard base64. */
+    private static function base64Url(string $bytes): string
+    {
+        return rtrim(strtr(base64_encode($bytes), '+/', '-_'), '=');
+    }
+
+    /** `www.microsoft.com:443` becomes `www.microsoft.com`. */
+    private function hostOf(string $dest): string
+    {
+        $host = str_contains($dest, ':') ? substr($dest, 0, (int) strrpos($dest, ':')) : $dest;
+
+        return trim($host) !== '' ? trim($host) : 'www.microsoft.com';
     }
 
     public function scopeActive(Builder $query): Builder

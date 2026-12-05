@@ -4,10 +4,53 @@ import { Head, router, useForm, usePage } from '@inertiajs/vue3';
 import AppLayout from '@/Layouts/AppLayout.vue';
 import MeterBar from '@/Components/MeterBar.vue';
 
+/* 后端没传 protocols 时退回内置列表：三种协议的行为差异写在前端，缺了 props 也要能渲染。 */
+const DEFAULT_PROTOCOLS = [
+    {
+        key: 'shadowsocks',
+        label: 'Shadowsocks',
+        hint: '兼容性最好；无 TLS 伪装，容易被指纹识别。',
+    },
+    {
+        key: 'vless-reality',
+        label: 'VLESS + REALITY',
+        hint: '伪装成真实站点，抗主动探测；TCP only，不支持 UDP。',
+    },
+    {
+        key: 'vless-ws',
+        label: 'VLESS + WebSocket',
+        hint: '用于 CDN / 反向代理前置；直连时无 TLS。',
+    },
+];
+
 const props = defineProps({
     nodes: { type: Array, default: () => [] },
     groups: { type: Array, default: () => [] },
+    /* 默认空数组：真正的兜底在 protocolOptions 里，defineProps 是提升的，引用不到本地常量。 */
+    protocols: { type: Array, default: () => [] },
 });
+
+const protocolOptions = computed(() =>
+    props.protocols?.length ? props.protocols : DEFAULT_PROTOCOLS,
+);
+
+const protocolLabel = (key) =>
+    protocolOptions.value.find((protocol) => protocol.key === key)?.label ?? key ?? '未知';
+
+const protocolHint = (key) =>
+    protocolOptions.value.find((protocol) => protocol.key === key)?.hint ?? '';
+
+/** 徽章只借用全局 badge 变体，WebSocket 的蓝色调在 scoped 里补。 */
+const PROTOCOL_BADGE = {
+    'shadowsocks': 'badge',
+    'vless-reality': 'badge badge-flare',
+    'vless-ws': 'badge badge-ws',
+};
+
+const protocolBadge = (key) => PROTOCOL_BADGE[key] ?? 'badge';
+
+const normalizeProtocol = (key) =>
+    protocolOptions.value.some((protocol) => protocol.key === key) ? key : 'shadowsocks';
 
 const METHODS = [
     'aes-256-gcm',
@@ -30,7 +73,11 @@ const blank = () => ({
     country_code: '',
     host: '',
     port: 8388,
+    protocol: 'shadowsocks',
     method: 'aes-256-gcm',
+    reality_dest: '',
+    reality_server_names: '',
+    ws_path: '',
     rate: 100,
     load: 0,
     traffic_cap_gb: 0,
@@ -39,6 +86,19 @@ const blank = () => ({
 });
 
 const form = useForm(blank());
+
+const isShadowsocks = computed(() => form.protocol === 'shadowsocks');
+const isReality = computed(() => form.protocol === 'vless-reality');
+const isWebSocket = computed(() => form.protocol === 'vless-ws');
+
+/** 只把当前协议用得上的字段交给后端，其余显式置 null，避免无关键位撞上校验规则。 */
+const protocolFields = (data) => ({
+    ...data,
+    reality_dest: data.protocol === 'vless-reality' ? (data.reality_dest || null) : null,
+    reality_server_names:
+        data.protocol === 'vless-reality' ? (data.reality_server_names || null) : null,
+    ws_path: data.protocol === 'vless-ws' ? (data.ws_path || null) : null,
+});
 
 /** Keep an existing cipher selectable even if it predates this preset list. */
 const methodOptions = computed(() => {
@@ -51,6 +111,11 @@ const panelOpen = ref(false);
 const editingId = ref(null);
 const isEdit = computed(() => editingId.value !== null);
 
+/* REALITY 的公钥与 short id 由服务端生成，只读展示；不进表单，免得被回写成新密钥。 */
+const editingNode = ref(null);
+const realityPublicKey = computed(() => editingNode.value?.reality_public_key ?? '');
+const realityShortId = computed(() => editingNode.value?.reality_short_id ?? '');
+
 const nameInput = ref(null);
 
 const openCreate = () => {
@@ -60,6 +125,7 @@ const openCreate = () => {
     }
 
     editingId.value = null;
+    editingNode.value = null;
     form.clearErrors();
     Object.assign(form, blank());
     form.is_active = '1';
@@ -70,6 +136,7 @@ const openCreate = () => {
 
 const openEdit = (node) => {
     editingId.value = node.id;
+    editingNode.value = node;
     form.clearErrors();
     Object.assign(form, {
         name: node.name ?? '',
@@ -77,7 +144,11 @@ const openEdit = (node) => {
         country_code: node.country_code ?? '',
         host: node.host ?? '',
         port: node.port ?? 8388,
+        protocol: normalizeProtocol(node.protocol),
         method: METHODS.includes(node.method) ? node.method : (node.method || METHODS[0]),
+        reality_dest: node.reality_dest ?? '',
+        reality_server_names: node.reality_server_names ?? '',
+        ws_path: node.ws_path ?? '',
         rate: node.rate ?? 100,
         load: node.load ?? 0,
         traffic_cap_gb: node.traffic_cap_gb ?? 0,
@@ -92,6 +163,7 @@ const openEdit = (node) => {
 const closePanel = () => {
     panelOpen.value = false;
     editingId.value = null;
+    editingNode.value = null;
     form.clearErrors();
 };
 
@@ -100,6 +172,8 @@ const submit = () => {
         preserveScroll: true,
         onSuccess: () => closePanel(),
     };
+
+    form.transform(protocolFields);
 
     if (isEdit.value) {
         form.put(route('admin.nodes.update', editingId.value), options);
@@ -176,11 +250,20 @@ const provisionForm = useForm({
     group: '',
     country_code: '',
     port: 8388,
+    protocol: 'shadowsocks',
     method: 'aes-256-gcm',
+    reality_dest: '',
+    reality_server_names: '',
+    ws_path: '',
 });
+
+const provisionIsShadowsocks = computed(() => provisionForm.protocol === 'shadowsocks');
+const provisionIsReality = computed(() => provisionForm.protocol === 'vless-reality');
+const provisionIsWebSocket = computed(() => provisionForm.protocol === 'vless-ws');
 
 /* 一键安装：不填表，直接拿命令。字段由面板挑，注册时服务器再补自己的地址与国家。 */
 const quickBusy = ref(false);
+const quickProtocol = ref('shadowsocks');
 const quickNode = computed(() => page.props.quick_node ?? null);
 
 const quickInstall = () => {
@@ -189,7 +272,7 @@ const quickInstall = () => {
     }
 
     quickBusy.value = true;
-    router.post(route('admin.nodes.quick'), {}, {
+    router.post(route('admin.nodes.quick'), { protocol: quickProtocol.value }, {
         preserveScroll: true,
         onFinish: () => {
             quickBusy.value = false;
@@ -209,7 +292,7 @@ const toggleProvision = () => {
 const provisionNameInput = ref(null);
 
 const submitProvision = () => {
-    provisionForm.post(route('admin.nodes.provision'), {
+    provisionForm.transform(protocolFields).post(route('admin.nodes.provision'), {
         preserveScroll: true,
         onSuccess: () => {
             provisionOpen.value = false;
@@ -263,14 +346,32 @@ const seenLabel = (node) => {
                     <button type="button" class="btn btn-ghost" @click="toggleProvision">
                         {{ provisionOpen ? '收起高级选项' : '高级选项' }}
                     </button>
-                    <button
-                        type="button"
-                        class="btn btn-primary"
-                        :disabled="quickBusy"
-                        @click="quickInstall"
-                    >
-                        {{ quickBusy ? '生成中…' : '一键安装节点' }}
-                    </button>
+
+                    <div class="quick-install">
+                        <label for="quick-protocol" class="label">协议</label>
+                        <select
+                            id="quick-protocol"
+                            v-model="quickProtocol"
+                            class="select quick-select"
+                            :title="protocolHint(quickProtocol)"
+                        >
+                            <option
+                                v-for="protocol in protocolOptions"
+                                :key="protocol.key"
+                                :value="protocol.key"
+                            >
+                                {{ protocol.label }}
+                            </option>
+                        </select>
+                        <button
+                            type="button"
+                            class="btn btn-primary"
+                            :disabled="quickBusy"
+                            @click="quickInstall"
+                        >
+                            {{ quickBusy ? '生成中…' : '一键安装节点' }}
+                        </button>
+                    </div>
                 </div>
             </header>
 
@@ -283,12 +384,36 @@ const seenLabel = (node) => {
 
                 <form class="panel-body form-body" @submit.prevent="submitProvision">
                     <p class="install-note">
-                        一键安装已经替你选好了这些值，只有想自己指定名称、端口或加密方式时才需要填。
+                        一键安装已经替你选好了这些值，只有想自己指定名称、协议、端口或加密方式时才需要填。
                         脚本会装好代理内核与上报服务，节点上线后自动出现在下面的清单里，
                         IP 与地区由服务器自己上报，不用你填。
                     </p>
 
                     <div class="grid">
+                        <div class="field">
+                            <label for="provision-protocol" class="field-label">协议</label>
+                            <select
+                                id="provision-protocol"
+                                v-model="provisionForm.protocol"
+                                class="select"
+                                :aria-invalid="!!provisionForm.errors.protocol"
+                            >
+                                <option
+                                    v-for="protocol in protocolOptions"
+                                    :key="protocol.key"
+                                    :value="protocol.key"
+                                >
+                                    {{ protocol.label }}
+                                </option>
+                            </select>
+                            <p v-if="protocolHint(provisionForm.protocol)" class="hint">
+                                {{ protocolHint(provisionForm.protocol) }}
+                            </p>
+                            <p v-if="provisionForm.errors.protocol" class="field-error">
+                                {{ provisionForm.errors.protocol }}
+                            </p>
+                        </div>
+
                         <div class="field">
                             <label for="provision-name" class="field-label">名称</label>
                             <input
@@ -352,7 +477,7 @@ const seenLabel = (node) => {
                             <p v-if="provisionForm.errors.port" class="field-error">{{ provisionForm.errors.port }}</p>
                         </div>
 
-                        <div class="field">
+                        <div v-if="provisionIsShadowsocks" class="field">
                             <label for="provision-method" class="field-label">加密方式</label>
                             <select
                                 id="provision-method"
@@ -365,6 +490,64 @@ const seenLabel = (node) => {
                                 </option>
                             </select>
                             <p v-if="provisionForm.errors.method" class="field-error">{{ provisionForm.errors.method }}</p>
+                        </div>
+
+                        <template v-if="provisionIsReality">
+                            <div class="field">
+                                <label for="provision-reality-dest" class="field-label">伪装目标</label>
+                                <input
+                                    id="provision-reality-dest"
+                                    v-model="provisionForm.reality_dest"
+                                    type="text"
+                                    class="input mono-input"
+                                    maxlength="120"
+                                    placeholder="www.microsoft.com:443"
+                                    spellcheck="false"
+                                    :aria-invalid="!!provisionForm.errors.reality_dest"
+                                />
+                                <p class="hint">REALITY 握手转发的真实站点，要带端口。</p>
+                                <p v-if="provisionForm.errors.reality_dest" class="field-error">
+                                    {{ provisionForm.errors.reality_dest }}
+                                </p>
+                            </div>
+
+                            <div class="field">
+                                <label for="provision-reality-sni" class="field-label">serverNames</label>
+                                <input
+                                    id="provision-reality-sni"
+                                    v-model="provisionForm.reality_server_names"
+                                    type="text"
+                                    class="input mono-input"
+                                    maxlength="255"
+                                    placeholder="www.microsoft.com"
+                                    spellcheck="false"
+                                    :aria-invalid="!!provisionForm.errors.reality_server_names"
+                                />
+                                <p class="hint">多个域名用英文逗号分隔，留空则沿用伪装目标。</p>
+                                <p v-if="provisionForm.errors.reality_server_names" class="field-error">
+                                    {{ provisionForm.errors.reality_server_names }}
+                                </p>
+                            </div>
+                        </template>
+
+                        <div v-if="provisionIsWebSocket" class="field">
+                            <label for="provision-ws-path" class="field-label">WebSocket 路径</label>
+                            <input
+                                id="provision-ws-path"
+                                v-model="provisionForm.ws_path"
+                                type="text"
+                                class="input mono-input"
+                                maxlength="120"
+                                placeholder="/aero"
+                                pattern="/.*"
+                                title="必须以 / 开头"
+                                spellcheck="false"
+                                :aria-invalid="!!provisionForm.errors.ws_path"
+                            />
+                            <p class="hint">必须以 / 开头，例如 /aero。</p>
+                            <p v-if="provisionForm.errors.ws_path" class="field-error">
+                                {{ provisionForm.errors.ws_path }}
+                            </p>
                         </div>
                     </div>
 
@@ -401,7 +584,9 @@ const seenLabel = (node) => {
 
                     <div v-if="quickNode" class="install-quick">
                         <p class="install-note">
-                            面板已自动分配：端口 {{ quickNode.port }} / 加密方式 {{ quickNode.method }}。
+                            面板已自动分配：协议 {{ protocolLabel(quickNode.protocol) }} / 端口 {{ quickNode.port }}<template
+                                v-if="quickNode.protocol === 'shadowsocks' && quickNode.method"
+                            > / 加密方式 {{ quickNode.method }}</template>。
                             节点名暂为「{{ quickNode.name }}」。
                         </p>
                         <p class="install-note">装好后可在下方表格里改名、改分组、改地区。</p>
@@ -418,6 +603,28 @@ const seenLabel = (node) => {
 
                 <form class="panel-body form-body" @submit.prevent="submit">
                     <div class="grid">
+                        <div class="field">
+                            <label for="node-protocol" class="field-label">协议</label>
+                            <select
+                                id="node-protocol"
+                                v-model="form.protocol"
+                                class="select"
+                                :aria-invalid="!!form.errors.protocol"
+                            >
+                                <option
+                                    v-for="protocol in protocolOptions"
+                                    :key="protocol.key"
+                                    :value="protocol.key"
+                                >
+                                    {{ protocol.label }}
+                                </option>
+                            </select>
+                            <p v-if="protocolHint(form.protocol)" class="hint">
+                                {{ protocolHint(form.protocol) }}
+                            </p>
+                            <p v-if="form.errors.protocol" class="field-error">{{ form.errors.protocol }}</p>
+                        </div>
+
                         <div class="field">
                             <label for="node-name" class="field-label">名称</label>
                             <input
@@ -499,7 +706,7 @@ const seenLabel = (node) => {
                             <p v-if="form.errors.port" class="field-error">{{ form.errors.port }}</p>
                         </div>
 
-                        <div class="field">
+                        <div v-if="isShadowsocks" class="field">
                             <label for="node-method" class="field-label">加密方式</label>
                             <select
                                 id="node-method"
@@ -512,6 +719,97 @@ const seenLabel = (node) => {
                                 </option>
                             </select>
                             <p v-if="form.errors.method" class="field-error">{{ form.errors.method }}</p>
+                        </div>
+
+                        <template v-if="isReality">
+                            <div class="field">
+                                <label for="node-reality-dest" class="field-label">伪装目标</label>
+                                <input
+                                    id="node-reality-dest"
+                                    v-model="form.reality_dest"
+                                    type="text"
+                                    class="input mono-input"
+                                    maxlength="120"
+                                    placeholder="www.microsoft.com:443"
+                                    spellcheck="false"
+                                    :aria-invalid="!!form.errors.reality_dest"
+                                />
+                                <p class="hint">REALITY 握手转发的真实站点，要带端口。</p>
+                                <p v-if="form.errors.reality_dest" class="field-error">
+                                    {{ form.errors.reality_dest }}
+                                </p>
+                            </div>
+
+                            <div class="field">
+                                <label for="node-reality-sni" class="field-label">serverNames</label>
+                                <input
+                                    id="node-reality-sni"
+                                    v-model="form.reality_server_names"
+                                    type="text"
+                                    class="input mono-input"
+                                    maxlength="255"
+                                    placeholder="www.microsoft.com"
+                                    spellcheck="false"
+                                    :aria-invalid="!!form.errors.reality_server_names"
+                                />
+                                <p class="hint">多个域名用英文逗号分隔，留空则沿用伪装目标。</p>
+                                <p v-if="form.errors.reality_server_names" class="field-error">
+                                    {{ form.errors.reality_server_names }}
+                                </p>
+                            </div>
+
+                            <div v-if="isEdit" class="field field-wide">
+                                <span class="field-label">客户端参数（只读）</span>
+                                <div class="key-row">
+                                    <span class="label key-name">公钥</span>
+                                    <code class="data key-value" :class="{ 'is-empty': ! realityPublicKey }">
+                                        {{ realityPublicKey || '未生成' }}
+                                    </code>
+                                    <button
+                                        type="button"
+                                        class="btn btn-quiet btn-sm"
+                                        :disabled="! realityPublicKey"
+                                        @click="copy(realityPublicKey, 'reality-public-key')"
+                                    >
+                                        {{ copiedKey === 'reality-public-key' ? '已复制' : '复制' }}
+                                    </button>
+                                </div>
+                                <div class="key-row">
+                                    <span class="label key-name">Short ID</span>
+                                    <code class="data key-value" :class="{ 'is-empty': ! realityShortId }">
+                                        {{ realityShortId || '未生成' }}
+                                    </code>
+                                    <button
+                                        type="button"
+                                        class="btn btn-quiet btn-sm"
+                                        :disabled="! realityShortId"
+                                        @click="copy(realityShortId, 'reality-short-id')"
+                                    >
+                                        {{ copiedKey === 'reality-short-id' ? '已复制' : '复制' }}
+                                    </button>
+                                </div>
+                                <p class="hint">
+                                    这两项由服务器生成，填进客户端配置即可；面板只保存公钥，私钥不出服务器。
+                                </p>
+                            </div>
+                        </template>
+
+                        <div v-if="isWebSocket" class="field">
+                            <label for="node-ws-path" class="field-label">WebSocket 路径</label>
+                            <input
+                                id="node-ws-path"
+                                v-model="form.ws_path"
+                                type="text"
+                                class="input mono-input"
+                                maxlength="120"
+                                placeholder="/aero"
+                                pattern="/.*"
+                                title="必须以 / 开头"
+                                spellcheck="false"
+                                :aria-invalid="!!form.errors.ws_path"
+                            />
+                            <p class="hint">必须以 / 开头，例如 /aero。</p>
+                            <p v-if="form.errors.ws_path" class="field-error">{{ form.errors.ws_path }}</p>
                         </div>
 
                         <div class="field">
@@ -622,7 +920,12 @@ const seenLabel = (node) => {
                                 <tr :class="{ 'is-muted': ! node.is_active }">
                                     <td>
                                         <div class="ident">
-                                            <span class="ident-name">{{ node.name }}</span>
+                                            <span class="ident-name">
+                                                {{ node.name }}
+                                                <span :class="protocolBadge(node.protocol)" class="protocol-badge">
+                                                    {{ protocolLabel(node.protocol) }}
+                                                </span>
+                                            </span>
                                             <span class="data ident-host">
                                                 {{ node.host }}:{{ node.port }}
                                                 <span
@@ -691,6 +994,14 @@ const seenLabel = (node) => {
                                         <div class="report">
                                             <p class="report-note">
                                                 节点脚本用这里的地址与密钥上报流量，数值为字节增量。请在服务端妥善保管，泄露后请编辑节点以轮换。
+                                            </p>
+
+                                            <p class="report-scheme">
+                                                <span class="label">订阅链接</span>
+                                                <span class="data">{{ node.link_scheme ? `${node.link_scheme}://` : '未配置' }}</span>
+                                                <span :class="protocolBadge(node.protocol)" class="protocol-badge">
+                                                    {{ protocolLabel(node.protocol) }}
+                                                </span>
                                             </p>
 
                                             <dl class="report-facts">
@@ -800,6 +1111,15 @@ const seenLabel = (node) => {
     color: var(--color-muted);
 }
 
+/* 订阅链接方案：只显示 ss:// / vless:// 这类前缀，完整链接由订阅接口生成。 */
+.report-scheme {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+    margin: 0;
+}
+
 .report-facts {
     display: flex;
     flex-direction: column;
@@ -875,7 +1195,37 @@ const seenLabel = (node) => {
 .head-actions {
     display: flex;
     align-items: center;
+    justify-content: flex-end;
     gap: 0.75rem;
+    flex-wrap: wrap;
+}
+
+/* 一键安装的协议下拉：挤在按钮左边，所以比表单里的 select 窄一些。 */
+.quick-install {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+}
+
+.quick-select {
+    width: auto;
+    min-width: 9.5rem;
+    padding: 0.45rem 0.6rem;
+    font-size: 0.8125rem;
+}
+
+/* 三种协议各用一个徽章色：REALITY 借全局 flare，WebSocket 走冷色区分。 */
+.badge-ws {
+    color: var(--color-sky);
+    border-color: rgba(111, 182, 255, 0.35);
+    background: rgba(111, 182, 255, 0.08);
+}
+
+.protocol-badge {
+    margin-left: 0.35rem;
+    font-family: var(--font-mono);
+    letter-spacing: 0;
+    vertical-align: 1px;
 }
 
 /* -------------------------------- form ----------------------------- */
@@ -911,6 +1261,41 @@ const seenLabel = (node) => {
 .hint {
     margin: 0.35rem 0 0;
     font-size: 0.6875rem;
+    line-height: 1.6;
+    color: var(--color-faint);
+}
+
+/* REALITY 的公钥/short id 跨满整行，读起来像一段配置而不是输入框。 */
+.field-wide {
+    grid-column: 1 / -1;
+}
+
+.key-row {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    flex-wrap: wrap;
+    margin-bottom: 0.35rem;
+}
+
+.key-name {
+    min-width: 4.5rem;
+}
+
+.key-value {
+    flex: 1;
+    min-width: 12rem;
+    padding: 0.35rem 0.6rem;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    background: var(--color-ink-950);
+    font-size: 0.75rem;
+    color: var(--color-paper);
+    overflow-wrap: anywhere;
+    user-select: all;
+}
+
+.key-value.is-empty {
     color: var(--color-faint);
 }
 

@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\Node;
 use App\Models\User;
+use App\Support\NodeProtocol;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
 
@@ -28,6 +29,9 @@ class SubscriptionLinkBuilder
                 'port' => $node->port,
                 'method' => $node->method,
                 'plugin' => $node->plugin,
+                // 客户端看到的是 ss:// 还是 vless://，取决于节点协议。
+                'protocol' => $node->protocol,
+                'scheme' => $node->linkScheme(),
                 'load' => (int) $node->load,
                 'health' => $node->health(),
                 'link' => $this->link($user, $node),
@@ -56,8 +60,41 @@ class SubscriptionLinkBuilder
         return $query->get();
     }
 
-    /** ss://base64(method:password)@host:port#name */
+    /**
+     * The share URI for one line, in the scheme its protocol speaks.
+     *
+     * Shadowsocks keeps the `ss://base64url(method:secret)@host:port#name`
+     * shape; VLESS nodes hand out `vless://uuid@host:port?…` instead, because a
+     * REALITY client needs the public key, the short id and the SNI to make
+     * its handshake look like a visit to that site.
+     */
     public function link(User $user, Node $node): string
+    {
+        return match ($node->protocol) {
+            NodeProtocol::VLESS_REALITY => $this->vlessLink($user, $node, [
+                'encryption' => 'none',
+                'security' => 'reality',
+                'sni' => $node->primaryServerName(),
+                // The TLS fingerprint a client should imitate; `chrome` is what
+                // every GUI client defaults to and what REALITY is tuned for.
+                'fp' => 'chrome',
+                'pbk' => (string) $node->reality_public_key,
+                'sid' => (string) $node->reality_short_id,
+                'type' => 'tcp',
+                'flow' => 'xtls-rprx-vision',
+            ]),
+            NodeProtocol::VLESS_WS => $this->vlessLink($user, $node, [
+                'encryption' => 'none',
+                // No TLS on the node itself: whatever fronts it terminates TLS.
+                'security' => 'none',
+                'type' => 'ws',
+                'path' => (string) ($node->ws_path ?: '/aero'),
+            ]),
+            default => $this->shadowsocksLink($user, $node),
+        };
+    }
+
+    private function shadowsocksLink(User $user, Node $node): string
     {
         $credentials = base64_encode($node->method.':'.$user->secret);
         $credentials = rtrim(strtr($credentials, '+/', '-_'), '=');
@@ -68,6 +105,21 @@ class SubscriptionLinkBuilder
             $node->host,
             $node->port,
             rawurlencode($node->name),
+        );
+    }
+
+    /**
+     * @param  array<string, string>  $params
+     */
+    private function vlessLink(User $user, Node $node, array $params): string
+    {
+        return sprintf(
+            'vless://%s@%s:%d?%s#%s',
+            (string) $user->uuid,
+            $node->host,
+            (int) $node->port,
+            http_build_query($params, '', '&', PHP_QUERY_RFC3986),
+            rawurlencode((string) $node->name),
         );
     }
 

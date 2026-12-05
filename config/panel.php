@@ -118,6 +118,15 @@ return [
         'default_method' => env('PANEL_NODE_METHOD', 'aes-256-gcm'),
 
         'port_base' => (int) env('PANEL_NODE_PORT_BASE', 8388),
+
+        /*
+         * REALITY 的伪装目标（`host:port`）。
+         *
+         * 必须是一个真实存在、支持 TLS 1.3、证书覆盖 serverNames 的站点：
+         * REALITY 会把没有正确公钥的探测流量原样代理过去，目标选错等于
+         * 自己把"我不是这个站"写在握手里。换目标时记得同步 serverNames。
+         */
+        'reality_dest' => (string) env('PANEL_REALITY_DEST', 'www.microsoft.com:443'),
     ],
 
     /*

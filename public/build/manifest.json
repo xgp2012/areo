@@ -129,12 +129,12 @@
     "isEntry": true
   },
   "resources/js/app.js": {
-    "file": "assets/app-CG9ZdQrV.js",
+    "file": "assets/app-uqTojFGu.js",
     "name": "app",
     "src": "resources/js/app.js",
     "isEntry": true,
     "css": [
-      "assets/app--e3aNPpe.css",
+      "assets/app-CqZt-ify.css",
       "assets/app-zf2Bodht.css"
     ],
     "assets": [
