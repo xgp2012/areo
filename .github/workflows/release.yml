@@ -40,9 +40,15 @@ jobs:
       version: ${{ steps.version.outputs.version }}
 
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0   # 生成更新说明要读历史提交
+      # 这个仓库是 SHA-256 对象格式，actions/checkout 目前处理不了
+      # （第一步就报错，且日志要 admin 才能看）。直接用 runner 上的 git：
+      # 2.29 起就支持 SHA-256，克隆和 checkout tag 都没问题。
+      - name: 取代码
+        run: |
+          set -euo pipefail
+          git clone --quiet "https://github.com/${GITHUB_REPOSITORY}.git" .
+          git checkout --quiet "${GITHUB_REF_NAME}"
+          git log --oneline -1
 
       - name: 解析版本号
         id: version
