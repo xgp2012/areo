@@ -20,7 +20,9 @@ class UserController extends Controller
         $search = $this->searchTerm($request);
 
         $users = User::query()
-            ->with(['subscriptions' => fn ($q) => $q->where('status', 'paid')->latest('id')])
+            // One row per account instead of its entire paid-order history: the
+            // list only shows the plan the account is on right now.
+            ->with('latestPaidSubscription')
             ->when($search !== '', function ($query) use ($search) {
                 $pattern = '%'.$this->escapeLike($search).'%';
 
@@ -41,7 +43,7 @@ class UserController extends Controller
                 'email' => $user->email,
                 'is_admin' => $user->is_admin,
                 'is_active' => $user->is_active,
-                'plan' => $user->subscriptions->first()?->plan_name ?? '未订阅',
+                'plan' => $user->latestPaidSubscription?->plan_name ?? '未订阅',
                 'traffic' => Format::bytes($user->traffic_used).' / '.Format::bytes($user->traffic_limit),
                 'percent' => $user->trafficPercent(),
                 'balance' => Format::money($user->balance),

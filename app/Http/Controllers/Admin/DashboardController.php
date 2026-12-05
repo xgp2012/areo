@@ -12,6 +12,7 @@ use App\Models\TrafficLog;
 use App\Models\User;
 use App\Support\Format;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
 use Inertia\Response;
@@ -42,17 +43,35 @@ class DashboardController extends Controller
 
         $start = $today->copy()->subDays(13);
 
+        /*
+         * Summed in SQL, not in PHP. Every account × node × day is its own row,
+         * so the old `get()` hydrated the whole 14-day traffic table — a few
+         * thousand models on a 40-account panel and the dominant cost of this
+         * page. `DATE()` normalises both storages of the column: MySQL keeps a
+         * DATE as `Y-m-d`, SQLite keeps the `Y-m-d 00:00:00` string the `date`
+         * cast writes.
+         */
         $trafficByDay = TrafficLog::query()
             ->where('recorded_on', '>=', $start->toDateString())
-            ->get(['recorded_on', 'upload', 'download'])
-            ->groupBy(fn ($row) => $row->recorded_on->toDateString())
-            ->map(fn ($rows) => (int) $rows->sum(fn ($r) => $r->upload + $r->download));
+            ->selectRaw('DATE(recorded_on) as day, SUM(upload + download) as total')
+            ->groupBy(DB::raw('DATE(recorded_on)'))
+            ->pluck('total', 'day');
 
-        $revenueByDay = Subscription::query()
+        /*
+         * Bucketed in PHP because the bucket boundary is the operator's local
+         * midnight: shifting a UTC timestamp in SQL is either SQLite-only or
+         * needs MySQL's timezone tables loaded.
+         *
+         * The rows are read with the query builder rather than through the
+         * model, though. Two columns do not need Eloquent: hydrating ~240
+         * Subscription models cost four times what the query itself did, and
+         * the per-row Carbon conversion another three times on top of that.
+         */
+        $revenueByDay = DB::table('subscriptions')
             ->where('status', 'paid')
             ->where('paid_at', '>=', $start->copy()->setTimezone('UTC'))
             ->get(['paid_at', 'amount'])
-            ->groupBy(fn (Subscription $s) => $s->paid_at->copy()->setTimezone($timezone)->toDateString())
+            ->groupBy(fn ($row) => Carbon::parse($row->paid_at, 'UTC')->setTimezone($timezone)->toDateString())
             ->map(fn ($rows) => (float) $rows->sum('amount'));
 
         $series = collect(range(13, 0))->map(function (int $ago) use ($today, $trafficByDay, $revenueByDay) {
@@ -60,7 +79,9 @@ class DashboardController extends Controller
 
             return [
                 'date' => $date->format('m-d'),
-                'traffic' => $trafficByDay->get($date->toDateString(), 0),
+                // The aggregate comes back as a numeric string from PDO; the
+                // chart compares against integers.
+                'traffic' => (int) $trafficByDay->get($date->toDateString(), 0),
                 'revenue' => $revenueByDay->get($date->toDateString(), 0.0),
             ];
         });

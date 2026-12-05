@@ -7,9 +7,11 @@ use App\Models\Subscription;
 use App\Models\TrafficLog;
 use App\Models\User;
 use App\Support\Format;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
 
 class ReportingTest extends TestCase
@@ -180,5 +182,103 @@ class ReportingTest extends TestCase
                 ->where('stats.traffic_today', Format::bytes(5_000))
                 ->where('stats.month_revenue', Format::money(38))
                 ->where('series.13.traffic', 5_000));
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Cost of the chart */
+    /* --------------------------------------------------------------------- */
+
+    /**
+     * The revenue line is bucketed in PHP because a local midnight is not a
+     * UTC boundary, so the rows are read with the query builder instead of the
+     * model. Two orders either side of local midnight must still land on the
+     * right days.
+     */
+    public function test_the_admin_revenue_series_buckets_by_local_day(): void
+    {
+        $admin = $this->admin();
+        $member = $this->member();
+
+        // 2026-12-16 04:00 local time.
+        $this->travelTo(Carbon::parse('2026-12-15 20:00:00', 'UTC'));
+
+        // 20:00 UTC on the 15th is 04:00 local on the 16th — today's bucket.
+        Subscription::create([
+            'order_no' => 'APTODAY', 'user_id' => $member->id, 'plan_name' => 'Cruise',
+            'amount' => 38, 'traffic_gb' => 200, 'duration_days' => 30, 'status' => 'paid',
+            'paid_at' => Carbon::parse('2026-12-15 20:00:00', 'UTC'),
+        ]);
+
+        // 10:00 UTC on the 15th is 18:00 local on the 15th — yesterday's.
+        Subscription::create([
+            'order_no' => 'APYESTERDAY', 'user_id' => $member->id, 'plan_name' => 'Cruise',
+            'amount' => 20, 'traffic_gb' => 200, 'duration_days' => 30, 'status' => 'paid',
+            'paid_at' => Carbon::parse('2026-12-15 10:00:00', 'UTC'),
+        ]);
+
+        $this->actingAs($admin)->get('/admin')
+            ->assertOk()
+            ->assertInertia(fn ($page) => $page
+                ->component('Admin/Dashboard')
+                // JSON round-trips 38.0 to 38, so the props arrive as integers.
+                ->where('series.13.revenue', 38)
+                ->where('series.12.revenue', 20));
+    }
+
+    /**
+     * `traffic_logs` holds one row per account × node × day, so both charts
+     * used to hydrate the whole window and add it up in PHP. That was the
+     * dominant cost of the admin dashboard: a few thousand models on a
+     * forty-account panel, growing with every account and every day retained.
+     *
+     * The charts now ask the database for the sums. This guards the property
+     * that matters — no page reads traffic rows one by one — rather than the
+     * exact SQL, so the aggregate may be rewritten as long as it stays an
+     * aggregate.
+     */
+    public function test_no_page_fetches_traffic_rows_to_build_its_chart(): void
+    {
+        $admin = $this->admin();
+        $member = $this->member();
+
+        $this->log($member, 100, 200);
+        $this->log($member, 300, 400);
+
+        $pages = [
+            'the console' => fn () => $this->actingAs($member)->get('/dashboard')->assertOk(),
+            'the admin dashboard' => fn () => $this->actingAs($admin)->get('/admin')->assertOk(),
+        ];
+
+        foreach ($pages as $label => $request) {
+            $statements = $this->statementsAgainst('traffic_logs', $request);
+
+            $this->assertNotEmpty($statements, "{$label} stopped reading traffic_logs entirely.");
+
+            foreach ($statements as $sql) {
+                $this->assertMatchesRegularExpression(
+                    '/\b(sum|count|avg|min|max)\s*\(/',
+                    $sql,
+                    "{$label} fetched traffic rows instead of aggregating them: {$sql}",
+                );
+            }
+        }
+    }
+
+    /**
+     * @return list<string> the lower-cased statements that touched the table
+     */
+    private function statementsAgainst(string $table, callable $request): array
+    {
+        $statements = [];
+
+        DB::listen(function (QueryExecuted $query) use (&$statements, $table): void {
+            if (str_contains($query->sql, $table)) {
+                $statements[] = strtolower($query->sql);
+            }
+        });
+
+        $request();
+
+        return $statements;
     }
 }

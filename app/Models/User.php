@@ -6,6 +6,7 @@ use Database\Factories\UserFactory;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 use Illuminate\Support\Facades\DB;
@@ -80,6 +81,25 @@ class User extends Authenticatable
     public function subscriptions(): HasMany
     {
         return $this->hasMany(Subscription::class)->latest();
+    }
+
+    /**
+     * The newest paid order, as a single row per account.
+     *
+     * The admin list only needs the plan name of the current order. Eager
+     * loading `subscriptions` instead pulled every paid order of every account
+     * on the page — fifteen accounts × their whole order history — to keep just
+     * the first one and discard the rest.
+     *
+     * `ofMany` also means the aggregate runs in the database, so this stays one
+     * row per account no matter how long the history gets.
+     */
+    public function latestPaidSubscription(): HasOne
+    {
+        return $this->hasOne(Subscription::class)->ofMany(
+            ['id' => 'max'],
+            fn ($query) => $query->where('status', 'paid'),
+        );
     }
 
     public function trafficLogs(): HasMany

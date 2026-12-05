@@ -41,12 +41,32 @@ class OrderController extends Controller
                     'paid_at' => Format::dateTime($s->paid_at),
                 ]),
             'filters' => ['status' => $status],
-            'summary' => [
-                'paid_total' => Format::money(Subscription::query()->where('status', 'paid')->sum('amount')),
-                'pending' => Subscription::query()->where('status', 'pending')->count(),
-                'count' => Subscription::query()->count(),
-            ],
+            'summary' => $this->summary(),
         ]);
+    }
+
+    /**
+     * The three headline figures in one round trip.
+     *
+     * They all read `subscriptions`, so they are computed with conditional
+     * sums instead of three separate aggregates. `CASE WHEN` rather than a
+     * boolean shorthand because SQLite has no boolean type to sum.
+     *
+     * @return array{paid_total: string, pending: int, count: int}
+     */
+    private function summary(): array
+    {
+        $row = Subscription::query()->selectRaw(
+            "COUNT(*) as total,
+             COALESCE(SUM(CASE WHEN status = 'paid' THEN amount ELSE 0 END), 0) as paid_amount,
+             COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0) as pending_count",
+        )->first();
+
+        return [
+            'paid_total' => Format::money($row->paid_amount ?? 0),
+            'pending' => (int) ($row->pending_count ?? 0),
+            'count' => (int) ($row->total ?? 0),
+        ];
     }
 
     public function update(Request $request, Subscription $order): RedirectResponse

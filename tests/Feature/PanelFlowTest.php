@@ -825,4 +825,72 @@ class PanelFlowTest extends TestCase
             ->assertRedirect()
             ->assertSessionHasErrors('email');
     }
+
+    /* --------------------------------------------------------------------- */
+    /* Plan lookup */
+    /* --------------------------------------------------------------------- */
+
+    /**
+     * The console read the newest paid order whatever its `expires_at` said, so
+     * it kept advertising a plan the account had already lost — the same defect
+     * `activePlanName()` was fixed for.
+     */
+    public function test_the_console_stops_naming_a_plan_that_has_run_out(): void
+    {
+        $user = $this->member(['expired_at' => now()->subDay()]);
+
+        Subscription::create([
+            'order_no' => 'APLAPSED', 'user_id' => $user->id, 'plan_name' => 'Cruise',
+            'amount' => 38, 'traffic_gb' => 200, 'duration_days' => 30, 'status' => 'paid',
+            'paid_at' => now()->subDays(40), 'expires_at' => now()->subDays(10),
+        ]);
+
+        $this->actingAs($user)->get('/dashboard')
+            ->assertOk()
+            ->assertInertia(fn ($page) => $page->where('account.plan', '未订阅'));
+    }
+
+    public function test_the_console_names_the_plan_that_is_still_running(): void
+    {
+        $user = $this->member();
+
+        Subscription::create([
+            'order_no' => 'APRUNNING', 'user_id' => $user->id, 'plan_name' => 'Cruise',
+            'amount' => 38, 'traffic_gb' => 200, 'duration_days' => 30, 'status' => 'paid',
+            'paid_at' => now()->subDays(5), 'expires_at' => now()->addDays(25),
+        ]);
+
+        $this->actingAs($user)->get('/dashboard')
+            ->assertOk()
+            ->assertInertia(fn ($page) => $page->where('account.plan', 'Cruise'));
+    }
+
+    /**
+     * The admin list used to eager load every paid order of every account on
+     * the page to keep the first one. `latestPaidSubscription` reads one row
+     * per account, and must still pick the newest *paid* order.
+     */
+    public function test_the_admin_user_list_shows_the_newest_paid_plan(): void
+    {
+        $admin = $this->admin();
+        $user = $this->member();
+
+        foreach (['Older', 'Newer'] as $index => $name) {
+            Subscription::create([
+                'order_no' => 'AP'.$name, 'user_id' => $user->id, 'plan_name' => $name,
+                'amount' => 10, 'traffic_gb' => 10, 'duration_days' => 30, 'status' => 'paid',
+                'paid_at' => now()->subDays(2 - $index),
+            ]);
+        }
+
+        // A newer order that was never paid must not win.
+        Subscription::create([
+            'order_no' => 'APCANCELLED', 'user_id' => $user->id, 'plan_name' => 'Cancelled',
+            'amount' => 10, 'traffic_gb' => 10, 'duration_days' => 30, 'status' => 'cancelled',
+        ]);
+
+        $this->actingAs($admin)->get('/admin/users')
+            ->assertOk()
+            ->assertInertia(fn ($page) => $page->where('users.data.0.plan', 'Newer'));
+    }
 }

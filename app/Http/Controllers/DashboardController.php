@@ -9,6 +9,7 @@ use App\Models\User;
 use App\Services\SubscriptionLinkBuilder;
 use App\Support\Format;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
 use Inertia\Response;
 
@@ -17,26 +18,34 @@ class DashboardController extends Controller
     public function __invoke(Request $request, SubscriptionLinkBuilder $builder): Response
     {
         $user = $request->user();
-        $user->load('subscriptions');
 
-        $activeSubscription = $user->subscriptions->firstWhere('status', 'paid');
         $nodes = $builder->nodes($user);
 
         // `recorded_on` holds a calendar date, so "today" is the operator's
         // local day rather than the UTC one.
         $today = now()->setTimezone(config('app.display_timezone'))->startOfDay();
 
+        /*
+         * One row per account × node × day, so the aggregate belongs in SQL.
+         * The page used to hydrate every row of the last 30 days and sum it in
+         * PHP; the totals it needs are the per-day sums and the two column
+         * totals, all of which the database returns in a single row set.
+         *
+         * `DATE()` normalises both storages: MySQL keeps a DATE as `Y-m-d`,
+         * SQLite keeps the `Y-m-d 00:00:00` string the `date` cast writes.
+         */
         $logs = TrafficLog::query()
             ->where('user_id', $user->id)
             ->where('recorded_on', '>=', $today->copy()->subDays(29)->toDateString())
-            ->orderBy('recorded_on')
-            ->get(['recorded_on', 'upload', 'download']);
+            ->selectRaw('DATE(recorded_on) as day, SUM(upload) as upload, SUM(download) as download')
+            ->groupBy(DB::raw('DATE(recorded_on)'))
+            ->get();
 
         // Several nodes report per user per day, so a day is the *sum* of its
         // rows — keying by date kept only the last one and undercounted.
-        $byDay = $logs
-            ->groupBy(fn ($row) => $row->recorded_on->toDateString())
-            ->map(fn ($rows) => (int) $rows->sum(fn ($row) => $row->total()));
+        $byDay = $logs->mapWithKeys(
+            fn ($row) => [$row->day => (int) $row->upload + (int) $row->download],
+        );
 
         $series = collect(range(29, 0))->map(function (int $ago) use ($today, $byDay) {
             $date = $today->copy()->subDays($ago);
@@ -52,7 +61,9 @@ class DashboardController extends Controller
                 'name' => $user->displayName(),
                 'email' => $user->email,
                 'balance' => Format::money($user->balance),
-                'plan' => $activeSubscription?->plan_name ?? '未订阅',
+                // Same window as the rest of the console: a plan the account has
+                // already lost is not "current" any more.
+                'plan' => $user->activePlanName() ?? '未订阅',
                 'expires_at' => Format::date($user->expired_at),
                 'days_left' => $user->daysLeft(),
                 'traffic_used' => Format::bytes($user->traffic_used),
