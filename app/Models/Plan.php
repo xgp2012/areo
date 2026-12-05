@@ -16,6 +16,8 @@ class Plan extends Model
         'price',
         'traffic_gb',
         'duration_days',
+        // 每 N 天恢复一次配额（0 = 不重置），见 §10.15。
+        'quota_reset_days',
         'device_limit',
         'speed_limit_mbps',
         'is_active',
@@ -27,6 +29,7 @@ class Plan extends Model
         'price' => 'decimal:2',
         'traffic_gb' => 'integer',
         'duration_days' => 'integer',
+        'quota_reset_days' => 'integer',
         'device_limit' => 'integer',
         'speed_limit_mbps' => 'integer',
         'is_active' => 'boolean',

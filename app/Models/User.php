@@ -32,6 +32,8 @@ class User extends Authenticatable
         'traffic_used',
         'traffic_limit',
         'traffic_reset_at',
+        // 配额恢复周期（快照自套餐，0 = 不恢复），见 App\Support\QuotaPeriod。
+        'quota_reset_days',
         'uuid',
         'port',
         'method',
@@ -64,6 +66,7 @@ class User extends Authenticatable
             'traffic_used' => 'integer',
             'traffic_limit' => 'integer',
             'traffic_reset_at' => 'datetime',
+            'quota_reset_days' => 'integer',
             'expired_at' => 'datetime',
             'last_login_at' => 'datetime',
             'expiry_notified_at' => 'datetime',

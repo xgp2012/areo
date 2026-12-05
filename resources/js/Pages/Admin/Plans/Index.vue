@@ -16,6 +16,8 @@ const blank = () => ({
     price: '',
     traffic_gb: 100,
     duration_days: 30,
+    /* 0 是"不恢复"的合法值，所以只能用 ??，不能用 ||。 */
+    quota_reset_days: 0,
     device_limit: 3,
     speed_limit_mbps: 0,
     is_active: '1',
@@ -57,6 +59,7 @@ const openEdit = (plan) => {
         price: plan.price ?? '',
         traffic_gb: plan.traffic_gb ?? 0,
         duration_days: plan.duration_days ?? 30,
+        quota_reset_days: plan.quota_reset_days ?? 0,
         device_limit: plan.device_limit ?? 1,
         speed_limit_mbps: plan.speed_limit_mbps ?? 0,
         is_active: plan.is_active ? '1' : '0',
@@ -256,6 +259,26 @@ const nodeName = (id) => props.nodes.find((node) => node.id === id)?.name ?? `#$
                                 :aria-invalid="!!form.errors.duration_days"
                             />
                             <p v-if="form.errors.duration_days" class="field-error">{{ form.errors.duration_days }}</p>
+                        </div>
+
+                        <div class="field field-wide">
+                            <label for="plan-quota-reset" class="field-label">配额恢复周期（天）</label>
+                            <input
+                                id="plan-quota-reset"
+                                v-model="form.quota_reset_days"
+                                type="number"
+                                min="0"
+                                max="365"
+                                class="input"
+                                placeholder="0"
+                                :aria-invalid="!!form.errors.quota_reset_days"
+                            />
+                            <p class="hint quota-hint">
+                                每 N 天把本期已用流量清零一次。0 = 不恢复。年付套餐按月给额度时填 30；月付套餐填 0（到期重买本身就会清零）。
+                            </p>
+                            <p v-if="form.errors.quota_reset_days" class="field-error">
+                                {{ form.errors.quota_reset_days }}
+                            </p>
                         </div>
 
                         <div class="field">
@@ -529,6 +552,12 @@ const nodeName = (id) => props.nodes.find((node) => node.id === id)?.name ?? `#$
 
 .node-hint {
     max-width: 76ch;
+    line-height: 1.6;
+}
+
+/* 恢复周期的说明比一行长，按两列宽度排，读起来不挤。 */
+.quota-hint {
+    max-width: 46ch;
     line-height: 1.6;
 }
 

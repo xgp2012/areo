@@ -26,6 +26,8 @@ class PlanController extends Controller
                 'price_label' => Format::money($plan->price),
                 'traffic_gb' => $plan->traffic_gb,
                 'duration_days' => $plan->duration_days,
+                // 每 N 天恢复一次配额（0 = 不恢复），见 §10.15。
+                'quota_reset_days' => $plan->quota_reset_days,
                 'device_limit' => $plan->device_limit,
                 'speed_limit_mbps' => $plan->speed_limit_mbps,
                 'is_active' => $plan->is_active,
@@ -97,6 +99,8 @@ class PlanController extends Controller
             'price' => ['required', 'numeric', 'min:0', 'max:99999999'],
             'traffic_gb' => ['required', 'integer', 'min:1', 'max:1000000'],
             'duration_days' => ['required', 'integer', 'min:1', 'max:3650'],
+            // 0 = 不恢复；上限一年，超过就是填错了。
+            'quota_reset_days' => ['nullable', 'integer', 'min:0', 'max:365'],
             'device_limit' => ['nullable', 'integer', 'min:1', 'max:100'],
             'speed_limit_mbps' => ['nullable', 'integer', 'min:0', 'max:100000'],
             'is_active' => ['required', 'boolean'],

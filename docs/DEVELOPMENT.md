@@ -247,7 +247,7 @@ config/inertia.php                页面目录的真实大小写（见 §13.3）
 
 ## 5. 数据模型
 
-**19 张表** + Laravel 自己的 `migrations` 记录表（**12 个迁移文件**）。
+**19 张表** + Laravel 自己的 `migrations` 记录表（**13 个迁移文件**）。
 `users` 在 `0001_01_01_*` 里，业务表在 `create_panel_tables` 里，
 节点接入那几张表（`node_plan` / `node_provision_tokens` / `nodes.last_seen_at`）
 在第二个业务迁移 `2026_02_01_000000_add_node_provisioning_tables` 里，
@@ -1508,13 +1508,43 @@ URL 里另带 `sha1(email)`，改邮箱就让旧链接作废。点开即验证�
 每分钟打一次 401，把面板日志刷满、也把本机 CPU 白烧。计数存在
 `/etc/aero-node/auth-failures`，任何一次成功（200/304）都会清零。
 
+### 10.15 套餐配额周期
+
+`users.traffic_reset_at` 从第一版就在，但没有任何代码写它或读它。现在整条链路：
+
+```
+plans.quota_reset_days   运营者按套餐设"每 N 天恢复一次配额"，0 = 不恢复
+        │ 下单
+        ▼
+users.quota_reset_days   快照到账户（改套餐不影响已卖出的周期）
+users.traffic_reset_at   下一次恢复时刻 = 周期起点 + N 天
+        │ 订阅轮询 / 打开控制台
+        ▼
+QuotaPeriod::resetIfDue()  traffic_used = 0，重置时刻往后推一个周期
+```
+
+**为什么懒触发而不是定时任务**：客户端的订阅每 12 小时轮询一次，控制台又常开，
+这两个入口足以保证"到点就会恢复"。做成 cron 反而多一个"没配就没额度"的坑——而
+额度恢复是**收了钱**的承诺，不能依赖运维记不记得配计划任务。
+
+三条边界：
+
+1. **`quota_reset_days = 0` 表示不恢复**。月付套餐填 0 就够了：到期重买本身就会
+   把 `traffic_used` 清零，再叠一个 30 天的重置周期只会让重置点落在到期那一刻，
+   等价于没做。
+2. **账户已过期就不恢复**：恢复也连不上，白白多一笔写库。
+3. **跨过多个周期时要推到未来**：服务器可能停机很久，逐周期往前推（上限 400 次），
+   否则重置时刻会一直停在过去，每次轮询都重算一遍。
+
+重置同时会清空 `quota_notified_at`——新周期要能重新发"流量将尽"提醒（见 §10.13）。
+
 ---
 
 ## 11. 测试
 
 ### 11.1 现状
 
-**349 个用例 / 1783 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；此后新增的用例只跑过 SQLite）。
+**358 个用例 / 1804 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；此后新增的用例只跑过 SQLite）。
 
 ```bash
 php artisan test --compact          # 全量
@@ -1535,6 +1565,7 @@ vendor/bin/phpunit tests/Feature/PanelFlowTest.php
 | `Feature/NotificationTest.php` | 14 | 未配 SMTP 时两条命令都空跑、到期提醒只发一次、续费后能重新提醒（拨到新周期末尾才发）、远离到期与停用/已过期账户被跳过、流量 90% 提醒、`traffic_limit = 0` 不提醒、多个掉线节点合成一封邮件、6 小时内不重复告警、健康节点不告警、告警发到配置地址、停用节点不告警 |
 | `Feature/RefundAndReferralTest.php` | 11 | 退款进余额并留痕、不能重复退、未支付不能退、退款后不能改回 paid、非管理员 403、退款后不再是当前套餐；邀请返现按比例进余额、同一订单只发一次、比例为 0 不发、自己推荐自己不返、无推荐人不返 |
 | `Feature/NodeTrafficCapTest.php` | 7 | 上报累加节点计数器、重放不累加、超限节点不进订阅、超限节点拿到空账户表、未超限仍正常下发、`cap = 0` 不限量、后台展示已用与百分比 |
+| `Feature/QuotaPeriodTest.php` | 9 | 下单按套餐写入重置时刻、无周期则清空、续费时重置点跟着叠加上去、到点清零、未到点不动、过期账户不重置、跨多个周期推到未来、重置清空提醒标记、订阅轮询触发重置 |
 | `Feature/InstallerTest.php` | 18 | 安装器校验、指纹、锁、CSRF、版本下限、环境未就绪拒绝提交 |
 | `Feature/AdminFormsTest.php` | 14 | 后台改用户不清空未提交字段、搜索通配符与长度、金额上限、`activePlanName` 过期判定 |
 | `Feature/InstallerHardeningTest.php` | 14 | 令牌不被陌生人覆盖、可见的 `site_url`、半装识别与重建、打包校验失败即非零退出、发布包排除表、切库后重建缓存驱动 |
@@ -1816,7 +1847,7 @@ vendor/bin/pint --format agent
 | 密码找回 | 已接入（`Password` broker + 自己的中文邮件）；**没有**"当前密码确认"式的自助改密页面，改密码只能走邮件链接或后台改 |
 | 邮件发送 | 同步发送，**没有队列重试**（`jobs` 表空转）。SMTP 挂掉就是这一封没发出去，用户得自己重发 |
 | 节点延迟探测 | **没有**。只有 `nodes.load` 这个人工/外部写入的负载值 |
-| 流量自动重置 | 有 `traffic_reset_at` 字段，**没有调度任务**去执行重置；买套餐时才会清零 |
+| 流量自动重置 | 已接入：按 `plans.quota_reset_days` 每 N 天恢复一次配额（0 = 不恢复），懒触发在订阅轮询与控制台，不需要 cron，见 §10.15 |
 | 邀请奖励 | 已接入：被邀请人付款成功后，邀请人按订单金额的 `referral_percent` 返现到余额（0 = 关闭，在后台站点设置里改）。**不回收**：订单退款时不扣回已发的奖励 |
 | 退单 / 退款 | 已接入：退到**余额**（没有真实网关），订单标记 `refunded` 并留 `refunded_at` / `refund_amount`。**不回收**已发出的周期与配额，要停服得手动停用账户 |
 | MariaDB | 代码对 MariaDB 走"版本一律放行"分支，**但未实测** |
@@ -1903,6 +1934,7 @@ vendor/bin/pint --format agent
 | 掉线告警 | `app/Console/Commands/AlertOfflineNodes.php` + `app/Mail/NodeOfflineAlert.php`，见 §10.13 |
 | 退款 / 邀请返现 | `Admin\OrderController::refund()` + `PlanActivation::rewardReferrer()`，见 §10.12 |
 | 节点流量上限 | `Node::isOverCap()` + `SubscriptionLinkBuilder` + `NodeUserDirectory`，见 §10.14 |
+| 套餐配额周期 | `plans.quota_reset_days` + `App\Support\QuotaPeriod`，见 §10.15 |
 | 定时调度 | `routes/console.php`（两条可选任务） |
 | 版本号与更新源 | `config/panel.php` 的 `version` / `update`，见 §10.6 |
 | Inertia 页面目录 | `config/inertia.php`（`resources/js/Pages` 的大小写，见 §13.3） |

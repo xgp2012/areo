@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\User;
 use App\Services\SubscriptionFormats;
 use App\Services\SubscriptionLinkBuilder;
+use App\Support\QuotaPeriod;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -19,6 +20,13 @@ class SubscriptionController extends Controller
         $user = User::query()->where('sub_token', $token)->first();
 
         abort_if($user === null, 404);
+
+        /*
+         * 配额到点就恢复。放在订阅接口上是因为它是**最可靠**的触发点：客户端
+         * 每 12 小时轮询一次，即使客户从不打开面板也会到点恢复。必须在下面
+         * 判断 `canConnect()` 之前做，否则"刚用满"的账户会拿到空订阅。
+         */
+        QuotaPeriod::resetIfDue($user);
 
         $target = $request->query('target');
         $target = is_string($target) ? strtolower(trim($target)) : '';

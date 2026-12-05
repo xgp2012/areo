@@ -8,6 +8,7 @@ use App\Models\TrafficLog;
 use App\Models\User;
 use App\Services\SubscriptionLinkBuilder;
 use App\Support\Format;
+use App\Support\QuotaPeriod;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
@@ -18,6 +19,9 @@ class DashboardController extends Controller
     public function __invoke(Request $request, SubscriptionLinkBuilder $builder): Response
     {
         $user = $request->user();
+
+        // 配额到点就恢复：打开控制台时也该看到恢复后的额度，不必等客户端轮询。
+        QuotaPeriod::resetIfDue($user);
 
         $nodes = $builder->nodes($user);
 

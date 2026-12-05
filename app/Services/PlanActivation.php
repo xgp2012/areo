@@ -45,6 +45,13 @@ final class PlanActivation
 
         $expiresAt = $start->copy()->addDays((int) $order->duration_days);
 
+        /*
+         * 配额重置周期来自套餐（`quota_reset_days`，0 = 不重置），下单时快照到
+         * 账户上——重置时就不用再 join 一次套餐，也不会因为运营者改了套餐而
+         * 影响已经卖出去的周期。
+         */
+        $resetDays = (int) ($order->plan?->quota_reset_days ?? 0);
+
         $order->update([
             'status' => 'paid',
             'paid_at' => $order->paid_at ?? now(),
@@ -62,6 +69,9 @@ final class PlanActivation
              */
             'expiry_notified_at' => null,
             'quota_notified_at' => null,
+            // 下一次配额恢复的时刻；0 表示这个套餐不恢复。
+            'quota_reset_days' => $resetDays,
+            'traffic_reset_at' => $resetDays > 0 ? $start->copy()->addDays($resetDays) : null,
         ])->save();
 
         // Keep the caller's instance in step with the row that was just written.
