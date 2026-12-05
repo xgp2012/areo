@@ -36,6 +36,9 @@ class TrafficReportController extends Controller
     /** Bounds the validation rules and the uuid lookup in one request. */
     private const MAX_ACCOUNTS_PER_REPORT = 1000;
 
+    /** 回执保留天数：只要活过一个重试窗口就够。 */
+    private const RECEIPT_TTL_DAYS = 7;
+
     public function __invoke(Request $request, Node $node): JsonResponse
     {
         if (! $node->is_active) {
@@ -53,7 +56,15 @@ class TrafficReportController extends Controller
             'users.*.uuid' => ['required', 'string', 'max:64'],
             'users.*.upload' => ['required', 'integer', 'min:0', 'max:'.self::MAX_BYTES_PER_ACCOUNT],
             'users.*.download' => ['required', 'integer', 'min:0', 'max:'.self::MAX_BYTES_PER_ACCOUNT],
+            /*
+             * 幂等键。agent 是「本地 spool + 失败重试」的：面板收下了但响应在
+             * 路上丢了，agent 会把同一批字节再发一次——没有这个键就是重复计费。
+             * 老 agent 不带，仍然照常计量（向后兼容），只是没有重放保护。
+             */
+            'report_id' => ['nullable', 'string', 'max:64'],
         ]);
+
+        $reportId = trim((string) ($data['report_id'] ?? ''));
 
         $uuids = collect($data['users'])->pluck('uuid')->unique();
 
@@ -68,6 +79,7 @@ class TrafficReportController extends Controller
         $accepted = 0;
         $bytes = 0;
         $acceptedUuids = [];
+        $duplicate = false;
 
         /*
          * The bucket is the operator's calendar day, not the UTC one, so a
@@ -77,7 +89,28 @@ class TrafficReportController extends Controller
          */
         $recordedOn = now()->setTimezone(config('app.display_timezone'))->toDateString();
 
-        DB::transaction(function () use ($data, $known, $node, $recordedOn, &$accepted, &$bytes, &$acceptedUuids) {
+        DB::transaction(function () use ($data, $known, $node, $recordedOn, $reportId, &$accepted, &$bytes, &$acceptedUuids, &$duplicate) {
+            /*
+             * 回执和计量必须在同一个事务里：先插回执再计量，事务失败时回执一起
+             * 回滚——否则会留下一张"已收下"的回执，而这批数据其实没记进去，
+             * agent 重试时就会被当成重复而丢弃，流量静默丢失。
+             */
+            if ($reportId !== '') {
+                $inserted = DB::table('traffic_report_receipts')->insertOrIgnore([
+                    'node_id' => $node->id,
+                    'report_id' => $reportId,
+                    'bytes' => 0,
+                    'accounts' => 0,
+                    'created_at' => now(),
+                ]);
+
+                if ($inserted === 0) {
+                    $duplicate = true;
+
+                    return;
+                }
+            }
+
             foreach ($data['users'] as $row) {
                 $userId = $known[$row['uuid']] ?? null;
 
@@ -107,7 +140,27 @@ class TrafficReportController extends Controller
                 $bytes += $delta;
                 $acceptedUuids[$row['uuid']] = true;
             }
+
+            if ($reportId !== '') {
+                DB::table('traffic_report_receipts')
+                    ->where('node_id', $node->id)
+                    ->where('report_id', $reportId)
+                    ->update(['bytes' => $bytes, 'accounts' => $accepted]);
+            }
         });
+
+        if ($duplicate) {
+            return response()->json([
+                'accepted' => 0,
+                'bytes' => 0,
+                'rejected' => 0,
+                'report_id' => $reportId,
+                // 明确告诉 agent"这批已经收过了"，它就不必再重试。
+                'duplicate' => true,
+            ]);
+        }
+
+        $this->pruneOldReceipts();
 
         return response()->json([
             'accepted' => $accepted,
@@ -115,7 +168,24 @@ class TrafficReportController extends Controller
             // Counted in unique uuids on both sides: a node that repeats a uuid
             // within one batch used to make this figure negative.
             'rejected' => max(0, $uuids->count() - count($acceptedUuids)),
-            'report_id' => (string) Str::uuid(),
+            'report_id' => $reportId !== '' ? $reportId : (string) Str::uuid(),
         ]);
+    }
+
+    /**
+     * 回执只需要活过一个重试窗口。
+     *
+     * 概率清理而不是每次上报都删：一次 DELETE 扫索引对高频率上报的节点是纯浪费，
+     * 1% 的概率已经足够把表压在一个很小的规模上。
+     */
+    private function pruneOldReceipts(): void
+    {
+        if (random_int(1, 100) !== 1) {
+            return;
+        }
+
+        DB::table('traffic_report_receipts')
+            ->where('created_at', '<', now()->subDays(self::RECEIPT_TTL_DAYS))
+            ->delete();
     }
 }

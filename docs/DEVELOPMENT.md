@@ -247,7 +247,7 @@ config/inertia.php                页面目录的真实大小写（见 §13.3）
 
 ## 5. 数据模型
 
-**18 张表** + Laravel 自己的 `migrations` 记录表（**6 个迁移文件**）。
+**19 张表** + Laravel 自己的 `migrations` 记录表（**9 个迁移文件**）。
 `users` 在 `0001_01_01_*` 里，业务表在 `create_panel_tables` 里，
 节点接入那几张表（`node_plan` / `node_provision_tokens` / `nodes.last_seen_at`）
 在第二个业务迁移 `2026_02_01_000000_add_node_provisioning_tables` 里，
@@ -326,6 +326,11 @@ node_provision_tokens  一次性安装令牌，兑换后写 used_at 并指向新
 
 **`traffic_logs`** — 按天、按节点的用量流水。`(user_id, recorded_on)` 有联合索引，
 `recorded_on` 单独也有索引（控制台 30 天曲线要按日期扫）。
+
+**`traffic_report_receipts`** — 上报回执，唯一键 `(node_id, report_id)`。它只为一件事
+存在：让一次上报可以被安全地重试。节点是「本地 spool + 失败重试」的，面板收下了但
+响应丢了就会重发同一批；没有这张表就是重复计费。回执保留 7 天后被概率清理，
+见 §10.5。
 
 > **`users.traffic_used` 与 `SUM(traffic_logs)` 会长期不等，这是设计而非缺陷。**
 > `traffic_used` 是"本期已用"，买套餐时归零；`traffic_logs` 是永久流水，从不删改。
@@ -923,6 +928,32 @@ uuid 查找按 500 一批分块（`chunk`），不要一次 `whereIn` 全部。
 { "accepted": 2, "bytes": 80235, "rejected": 0, "report_id": "<uuid>" }
 ```
 
+重放（同一个 `report_id` 再来一次）：
+
+```json
+{ "duplicate": true, "accepted": 0, "bytes": 0, "rejected": 0, "report_id": "<同一个 id>" }
+```
+
+#### 幂等：为什么必须有
+
+节点 agent 是「本地 spool + 失败重试」的：面板**收下了**这批数据、写库成功，
+但响应在路上丢了（超时、连接被重置），agent 会把同一批字节再发一次。没有幂等，
+这就是**重复计费**——用户白掉的流量，而且账面上看不出来。
+
+实现要点：
+
+1. 回执表 `traffic_report_receipts`，唯一键 `(node_id, report_id)`。用
+   `insertOrIgnore` 判断是否重放：返回 0 就说明这个 id 已经收过。
+2. **回执和计量在同一个事务里**。先插回执再计量，事务失败时回执一起回滚——
+   否则会留下一张"已收下"的回执，而这批数据其实没记进去，agent 重试时被当成
+   重复而丢弃，流量**静默丢失**。
+3. 回执只保留 **7 天**，由上报请求里的 1% 概率清理（每次上报都 DELETE 一次
+   对高频节点是纯浪费）。
+4. 老 agent 不带 `report_id` 时照常计量，只是没有重放保护——升级不需要停机。
+
+节点侧：`report_id` 存在 spool 旁边（`${SPOOL_FILE}.report-id`），**只有上报成功
+才删**；失败重试带的是同一个 id。
+
 行为细节：
 
 | 情况 | 结果 |
@@ -1402,7 +1433,7 @@ URL 里另带 `sha1(email)`，改邮箱就让旧链接作废。点开即验证�
 
 ### 11.1 现状
 
-**311 个用例 / 1656 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；此后新增的用例只跑过 SQLite）。
+**317 个用例 / 1688 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；此后新增的用例只跑过 SQLite）。
 
 ```bash
 php artisan test --compact          # 全量
@@ -1419,6 +1450,7 @@ vendor/bin/phpunit tests/Feature/PanelFlowTest.php
 | `Feature/MailSettingsTest.php` | 16 | SMTP 保存与回显、密码加密入库、留空不改密码、端口/加密方式校验、`apply()` 只在配好时写 config、注册发信（强制验证关/开两种分支）、未验证不能登录、签名链接验证并登录、签名被改判 403、重发不泄露邮箱是否存在、测试邮件发送与未配置报错 |
 | `Feature/PasswordResetTest.php` | 11 | 忘记密码页与 `mailConfigured` 提示、未知邮箱回同一句话且不发信、已知邮箱收到重置邮件、有效令牌改密码、重置吊销 remember-me、重置顺带验证未验证账号、无效令牌被拒、令牌不能重放、两次密码不一致、重置页带回 token 与 email |
 | `Feature/TicketTest.php` | 13 | 游客跳登录、只能看到自己的工单、建单（含首条消息）、缺标题被拒、越权读/回复别人的工单 404、追问已关闭的工单自动重开、自己关闭、管理员看全部并回复（`is_staff`）、管理员回复不改状态、关闭/重开、非管理员 403 |
+| `Feature/TrafficIdempotencyTest.php` | 6 | 同一个 `report_id` 只计一次、不同 id 各自计量、不带 id 仍计量、回执记下实际字节与账户数、同 id 不同 payload 以第一次为准、回执按节点隔离 |
 | `Feature/InstallerTest.php` | 18 | 安装器校验、指纹、锁、CSRF、版本下限、环境未就绪拒绝提交 |
 | `Feature/AdminFormsTest.php` | 14 | 后台改用户不清空未提交字段、搜索通配符与长度、金额上限、`activePlanName` 过期判定 |
 | `Feature/InstallerHardeningTest.php` | 14 | 令牌不被陌生人覆盖、可见的 `site_url`、半装识别与重建、打包校验失败即非零退出、发布包排除表、切库后重建缓存驱动 |
@@ -1707,7 +1739,7 @@ vendor/bin/pint --format agent
 | 多语言 | 界面固定中文，`APP_LOCALE=zh_CN`；未做 i18n 抽取 |
 | 队列 | 表已建、`QUEUE_CONNECTION=database`，但**没有 Job 类** |
 | 退单 / 退款 | **没有**。把已付订单改成 `cancelled` 不会回收已发的周期与配额，也不会退钱 |
-| 上报幂等 | **没有**。`report_id` 每次新生成、不校验，节点重放同一批会重复计费 |
+| 上报幂等 | 已实现：带 `report_id` 的重放不会重复计量，回执保留 7 天。老 agent 不带 id 时没有保护 |
 | 上报的身份 | 节点密钥是共享 bearer token，**不区分**"哪个节点上报的"；节点被删后旧密钥立即失效 |
 | 订阅令牌 | 可轮换，但**不能设置有效期**；`secret`（SS 密码）没有单独的轮换入口 |
 | 纯账号维度限流 | **没有**。登录/注册的两个桶都含 IP，因此不存在"锁死某个账号"的攻击面，也意味着单一 IP 的分布式猜测只能被 IP 桶挡住 |

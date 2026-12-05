@@ -818,7 +818,7 @@ final class Installer
      */
     private const APPLICATION_TABLES = [
         // Children first.
-        'node_plan', 'node_provision_tokens',
+        'node_plan', 'node_provision_tokens', 'traffic_report_receipts',
         'ticket_messages', 'tickets',
         'traffic_logs', 'subscriptions',
         'announcements', 'plans', 'nodes', 'settings',

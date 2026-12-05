@@ -1,0 +1,75 @@
+name: CI
+
+# 每次推 main 都跑一遍测试与构建：发布流水线是 tag 触发的，等打 tag 才发现
+# 挂了已经太晚——那时 Release 和更新站都要回滚。
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PHP_VERSION: '8.4'
+  NODE_VERSION: '22'
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+      # 这个仓库是 SHA-256 对象格式，actions/checkout 处理不了（release.yml
+      # 里也踩过同一个坑）。用 runner 自带的 git：2.29 起就支持。
+      - name: 取代码
+        run: |
+          set -euo pipefail
+          git clone --quiet "https://github.com/${GITHUB_REPOSITORY}.git" .
+          git checkout --quiet "${GITHUB_SHA}"
+          git log --oneline -1
+
+      - name: 准备 PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ env.PHP_VERSION }}
+          # pdo_sqlite 必须显式列出来：测试跑在 SQLite 内存库上。
+          extensions: ctype, curl, dom, fileinfo, filter, hash, mbstring, openssl, pcre, pdo_mysql, pdo_sqlite, sqlite3, session, tokenizer, xml
+          coverage: none
+
+      - name: 准备 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: 安装依赖
+        run: composer install --no-interaction --prefer-dist --no-progress
+
+      - name: 准备测试环境
+        run: |
+          # 仓库里没有 .env（也不该有）。测试要跑起来必须先有 APP_KEY，
+          # 否则会话与加密中间件会直接抛 "No application encryption key"。
+          cp .env.example .env
+          php artisan key:generate
+
+      - name: 构建前端
+        run: |
+          npm ci
+          npm run build
+
+      - name: 跑测试
+        run: php artisan test --compact
+
+      # 前端产物是提交进仓库的：如果有人改了 .vue 却没重建，发布包里会是旧界面。
+      # 这里构建完再比一次，把这种"本地忘了 build"挡在 main 之外。
+      - name: 检查 public/build 是否与源码同步
+        run: |
+          if [ -n "$(git status --porcelain public/build)" ]; then
+            echo "::error::public/build 与源码不同步——请本地运行 npm run build 并提交产物"
+            git status --porcelain public/build
+            exit 1
+          fi
+          echo "public/build 已同步"

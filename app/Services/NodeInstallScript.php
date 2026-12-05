@@ -423,11 +423,22 @@ flush_traffic() {
         return 0
     fi
 
+    # 幂等键：同一批数据重试时必须带同一个 id，否则面板会重复计费。
+    # 存在 spool 旁边，只有上报成功才清掉——失败重试还是这个 id。
+    REPORT_ID_FILE="${SPOOL_FILE}.report-id"
+
+    if [ ! -s "$REPORT_ID_FILE" ]; then
+        (cat /proc/sys/kernel/random/uuid 2>/dev/null || date +%s%N) > "$REPORT_ID_FILE"
+    fi
+
+    REPORT_ID=$(tr -d '[:space:]' < "$REPORT_ID_FILE")
+
     if curl -fsS --max-time 20 -X POST "${REPORT_URL}" \
             -H "Authorization: Bearer ${REPORT_TOKEN}" \
             -H 'Content-Type: application/json' \
-            -d "{\"users\":${payload}}" >/dev/null; then
+            -d "{\"report_id\":\"${REPORT_ID}\",\"users\":${payload}}" >/dev/null; then
         : > "$SPOOL_FILE"
+        rm -f "$REPORT_ID_FILE"
         return 0
     fi
 
