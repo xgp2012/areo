@@ -151,13 +151,14 @@ jobs:
           cp -r updates-site/api _site/
           cp -r updates-site/releases _site/
 
-      # 先当普通 artifact 传出来：部署那一步单独成 job，这样即使 Pages 还没
-      # 在仓库设置里开启，构建、打包、发 Release 这几步也照样能成功。
-      - uses: actions/upload-artifact@v4
+      # Pages 的 artifact 必须在 build 里上传、由独立的 deploy job 部署：
+      # 同一个 job 里「上传 → 立刻部署」会偶发 "No artifacts named github-pages
+      # were found"（artifact 还没对 deployment API 可见）。
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
         with:
-          name: pages-site
           path: _site
-          retention-days: 7
 
       - name: 附到 GitHub Release
         if: github.ref_type == 'tag'
@@ -175,19 +176,6 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
 
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: pages-site
-          path: _site
-
-      # 需要仓库 Settings → Pages → Source 选 GitHub Actions，否则这一步会
-      # 报 "Get Pages site failed"。开了之后重跑这个 job 即可。
-      - uses: actions/configure-pages@v5
-
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: _site
-
       - id: deployment
         uses: actions/deploy-pages@v4
 
