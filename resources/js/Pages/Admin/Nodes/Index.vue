@@ -225,6 +225,60 @@ const rotateKey = (node) => {
 };
 
 /* ------------------------------------------------------------------ */
+/* REALITY 伪装目标                                                    */
+/* ------------------------------------------------------------------ */
+
+/* 探测结果由后端探针写入，前端只展示；同一时刻只允许一个换钥请求在飞。 */
+const realityBusyId = ref(null);
+
+const formatTime = (value) => {
+    if (! value) {
+        return '';
+    }
+
+    const at = new Date(value);
+
+    return Number.isNaN(at.getTime()) ? '' : at.toLocaleString();
+};
+
+/** 三态：true 正常 / false 异常 / null 从未探测。 */
+const destState = (node) => {
+    if (node.reality_dest_ok === true) {
+        return { cls: 'badge badge-signal', label: '正常' };
+    }
+
+    if (node.reality_dest_ok === false) {
+        return { cls: 'badge dest-bad', label: '异常' };
+    }
+
+    return { cls: 'badge', label: '未检测' };
+};
+
+/** 换钥会换掉公钥，客户端不重新导入订阅就会全部连不上，先挡一次确认。 */
+const rotateReality = (node) => {
+    if (realityBusyId.value !== null) {
+        return;
+    }
+
+    const ok = window.confirm(
+        `重新生成「${node.name}」的 REALITY 密钥？公钥与 Short ID 都会变，`
+        + '所有客户端在重新导入订阅之前都会连接失败。',
+    );
+
+    if (! ok) {
+        return;
+    }
+
+    realityBusyId.value = node.id;
+    router.post(route('admin.nodes.reality.rotate', node.id), {}, {
+        preserveScroll: true,
+        onFinish: () => {
+            realityBusyId.value = null;
+        },
+    });
+};
+
+/* ------------------------------------------------------------------ */
 /* One-line install                                                    */
 /* ------------------------------------------------------------------ */
 
@@ -1033,6 +1087,35 @@ const seenLabel = (node) => {
                                                 </div>
                                             </dl>
 
+                                            <!-- 伪装目标只对 REALITY 节点有意义：探测结果 + 换钥入口。 -->
+                                            <div v-if="node.protocol === 'vless-reality'" class="reality-probe">
+                                                <div class="probe-head">
+                                                    <span class="label">伪装目标</span>
+                                                    <code class="data probe-dest">{{ node.reality_dest || '未配置' }}</code>
+                                                    <span :class="destState(node).cls">{{ destState(node).label }}</span>
+                                                    <span class="probe-when">
+                                                        {{ formatTime(node.reality_checked_at) || '从未检测' }}
+                                                    </span>
+                                                    <button
+                                                        type="button"
+                                                        class="btn btn-quiet btn-sm"
+                                                        :disabled="realityBusyId === node.id"
+                                                        @click="rotateReality(node)"
+                                                    >
+                                                        {{ realityBusyId === node.id ? '生成中…' : '重新生成密钥' }}
+                                                    </button>
+                                                </div>
+
+                                                <p v-if="node.reality_dest_detail" class="probe-detail">
+                                                    {{ node.reality_dest_detail }}
+                                                </p>
+
+                                                <p class="hint">
+                                                    探测由节点脚本定期回传，异常多半是目标站不可达或证书不匹配。
+                                                    换钥后公钥与 Short ID 一起变化，客户端需要重新导入订阅。
+                                                </p>
+                                            </div>
+
                                             <pre class="report-snippet"><code>{{ `curl -X POST "${node.report_url}" \\
   -H "Authorization: Bearer ${node.report_token}" \\
   -H "Content-Type: application/json" \\
@@ -1148,6 +1231,56 @@ const seenLabel = (node) => {
     font-size: 0.75rem;
     color: var(--color-paper);
     overflow-wrap: anywhere;
+}
+
+/* -------------------------- REALITY 伪装目标 ------------------------ */
+.reality-probe {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    padding-top: 0.85rem;
+    border-top: 1px dashed var(--line);
+}
+
+.probe-head {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    flex-wrap: wrap;
+}
+
+.probe-dest {
+    flex: 1;
+    min-width: 12rem;
+    padding: 0.35rem 0.6rem;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    background: var(--color-ink-900);
+    font-size: 0.75rem;
+    color: var(--color-paper);
+    overflow-wrap: anywhere;
+}
+
+.probe-when {
+    font-size: 0.6875rem;
+    color: var(--color-faint);
+    white-space: nowrap;
+}
+
+.probe-detail {
+    margin: 0;
+    max-width: 64ch;
+    font-size: 0.75rem;
+    line-height: 1.6;
+    color: var(--color-muted);
+    overflow-wrap: anywhere;
+}
+
+/* 全局徽章只有 signal / warn / danger 三种语气，这里补一个“异常”的 scoped 变体。 */
+.dest-bad {
+    color: var(--color-danger);
+    border-color: rgba(255, 107, 107, 0.35);
+    background: rgba(255, 107, 107, 0.1);
 }
 
 .report-snippet {

@@ -51,6 +51,9 @@ class Node extends Model
         'traffic_cap_gb' => 'integer',
         'sort' => 'integer',
         'last_seen_at' => 'datetime',
+        // 伪装目标的探测结果，由 `panel:check-reality` 写入。
+        'reality_checked_at' => 'datetime',
+        'reality_dest_ok' => 'boolean',
     ];
 
     protected static function booted(): void
@@ -144,6 +147,33 @@ class Node extends Model
         $this->reality_short_id ??= bin2hex(random_bytes(4));
         $this->reality_dest ??= (string) config('panel.node.reality_dest', 'www.microsoft.com:443');
         $this->reality_server_names ??= $this->hostOf((string) $this->reality_dest);
+    }
+
+    /**
+     * Mint a fresh identity for this node.
+     *
+     * Every client of this node must re-import its subscription afterwards:
+     * `pbk` changes, so the old links stop completing a handshake. That is the
+     * point — it is how a leaked key gets revoked — but it is also why the
+     * admin button asks for confirmation first.
+     */
+    public function rotateRealityIdentity(): void
+    {
+        if (! $this->isReality()) {
+            return;
+        }
+
+        [$private, $public] = self::generateRealityKeypair();
+
+        $this->forceFill([
+            'reality_private_key' => $private,
+            'reality_public_key' => $public,
+            'reality_short_id' => bin2hex(random_bytes(4)),
+            // 旧密钥探测出来的结论对新密钥没有意义。
+            'reality_checked_at' => null,
+            'reality_dest_ok' => null,
+            'reality_dest_detail' => null,
+        ])->save();
     }
 
     /**

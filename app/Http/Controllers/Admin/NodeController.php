@@ -37,6 +37,10 @@ class NodeController extends Controller
                 'reality_server_names' => $node->reality_server_names,
                 // 私钥不出现在这里，也已被 Node::$hidden 挡住序列化。
                 'ws_path' => $node->ws_path,
+                // 伪装目标最近一次探测的结果（panel:check-reality 写入）。
+                'reality_checked_at' => $node->reality_checked_at?->toIso8601String(),
+                'reality_dest_ok' => $node->reality_dest_ok,
+                'reality_dest_detail' => $node->reality_dest_detail,
                 'rate' => $node->rate,
                 'load' => $node->load,
                 'health' => $node->health(),
@@ -173,6 +177,23 @@ class NodeController extends Controller
         $node->forceFill(['password' => Str::random(40)])->save();
 
         return back()->with('success', '节点密钥已重置，请把新密钥同步到节点脚本。');
+    }
+
+    /**
+     * 重新生成 REALITY 密钥对与 short id。
+     *
+     * 换掉之后该节点的所有客户端都必须重新导入订阅：`pbk` 变了，旧链接握手
+     * 不会成功。这既是吊销泄露密钥的手段，也是它必须先确认一次的原因。
+     */
+    public function rotateReality(Node $node): RedirectResponse
+    {
+        if (! $node->isReality()) {
+            return back()->withErrors(['reality' => '该节点不是 REALITY 协议，没有可轮换的密钥。']);
+        }
+
+        $node->rotateRealityIdentity();
+
+        return back()->with('success', '已重新生成 REALITY 密钥与 short id，旧订阅链接立即失效，请让客户端重新导入。');
     }
 
     private function validated(Request $request): array

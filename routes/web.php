@@ -82,6 +82,8 @@ Route::middleware(['auth', 'active', 'admin'])->prefix('admin')->name('admin.')-
     // `nodes.password` is the bearer key its agent reports with; rotating it
     // revokes a leaked key.
     Route::post('/nodes/{node}/rotate', [AdminNodeController::class, 'rotate'])->name('nodes.rotate');
+    // 轮换 REALITY 密钥：会让该节点的所有客户端失效，后台会先确认一次。
+    Route::post('/nodes/{node}/reality', [AdminNodeController::class, 'rotateReality'])->name('nodes.reality.rotate');
 
     Route::get('/plans', [AdminPlanController::class, 'index'])->name('plans.index');
     Route::post('/plans', [AdminPlanController::class, 'store'])->name('plans.store');

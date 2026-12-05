@@ -570,16 +570,26 @@ curl -I https://panel.example.com/composer.json
 - [ ] `/admin` 的用户/节点/套餐/公告页面都能打开
 - [ ] 下单 → 支付（模拟）→ 流量到账
 
-### 14. 定时任务（可选）
+### 14. 定时任务
 
-项目目前**没有**注册任何 Laravel 调度任务（`routes/console.php` 里只有示例命令），
-所以不配置计划任务也不影响功能。如果后续加了任务，宝塔 → 计划任务 → Shell 脚本：
+现在**有一个**调度任务：`panel:check-reality`，每小时探测一次 REALITY 节点的伪装目标
+（TLS 1.3 + 证书是否覆盖 `serverNames`），结果写回节点行，后台「节点」页的
+「伪装目标」一栏据此显示正常 / 异常。
+
+不配 cron 也不影响任何功能，只是那一栏会一直显示「未检测」。要让它跑起来：
+宝塔 → 计划任务 → Shell 脚本：
 
 ```bash
 cd /www/wwwroot/sspanel && php artisan schedule:run >> /dev/null 2>&1
 ```
 
-频率设为「每 1 分钟」。
+频率设为「每 1 分钟」。也可以只配一条 cron 直接跑命令本身：
+
+```bash
+0 * * * * cd /www/wwwroot/sspanel && php artisan panel:check-reality >> /dev/null 2>&1
+```
+
+伪装失效是静默的（目标换证书、关掉 TLS 1.3、或者下线），只有这条任务会发现。
 
 ### 15. 常见问题
 
@@ -717,9 +727,10 @@ php artisan config:cache && php artisan route:cache && php artisan view:cache
 - 每日全量备份 `sspanel` 库，**并实际恢复一次**（没验证过的备份等于没有）
 - `php artisan migrate --force` 是唯一的升级动作；不要手改表
 
-### 6. 定时任务（可选）
+### 6. 定时任务
 
-目前没有调度任务，**不配 cron 也能跑**。以后加了「流量自动重置」之类才需要：
+配了 cron 才会跑 `panel:check-reality`（每小时探测 REALITY 伪装目标）；不配也能跑，
+只是「伪装目标」一栏一直是「未检测」：
 
 ```
 * * * * * cd /www/wwwroot/sspanel && php artisan schedule:run >> /dev/null 2>&1
@@ -983,13 +994,28 @@ resources/
 http://127.0.0.1:8000/subscription/{sub_token}
 ```
 
-返回内容是 Base64 编码的 Shadowsocks 链接列表（每行一个），并附带标准响应头：
+返回内容是 Base64 编码的链接列表（每行一个 `ss://` 或 `vless://`，取决于节点协议），
+并附带标准响应头：
 
 ```
 Content-Type: text/plain; charset=utf-8
 Subscription-Userinfo: upload=0; download=49392123904; total=214748364800; expire=1797850483
 Profile-Update-Interval: 12
 ```
+
+### 给 Clash / sing-box 用的格式
+
+同一个地址加 `?target=` 就能拿到客户端自己的格式：
+
+| 参数 | 返回 | Content-Type |
+| --- | --- | --- |
+| （不带） | Base64 的 URI 列表 | `text/plain` |
+| `?target=clash` | 完整 Clash / mihomo YAML（含 `proxies` / `proxy-groups` / `rules`） | `text/yaml` |
+| `?target=singbox` | 完整 sing-box JSON（含 `outbounds` / `route`） | `application/json` |
+
+三种格式都带 `Subscription-Userinfo`，客户端能统一显示已用流量。账户不可用时三种格式
+都返回 200 加一个**仍然合法**的空配置（Clash 只有 DIRECT、sing-box 只有 direct）——
+客户端拿到坏 YAML 会直接报错，这比"没有节点"更糟。
 
 - 流量单位是字节；`total` 为 0 时表示不限量。
 - 账户被停用、已到期、或流量耗尽时，`canConnect()` 为假，返回空订阅体。
@@ -1122,13 +1148,16 @@ innodb_default_row_format=dynamic
   单次上报限 1000 条、单账户单次限 1 TB，超限返回 422 且不写库。
 - 工单只建了表与模型，没有页面。
 - 没有邮件发送（注册不发验证信，密码找回未接入）。
-- 节点协议支持 Shadowsocks / VLESS + REALITY / VLESS + WebSocket，订阅只输出
-  `ss://` 与 `vless://` 两种链接，**没有**生成 Clash / sing-box 专用订阅格式。
+- 节点协议支持 Shadowsocks / VLESS + REALITY / VLESS + WebSocket。订阅有三种格式：
+  Base64 URI 列表、Clash / mihomo YAML、sing-box JSON；**没有**做 v2rayN 那套
+  base64 + `#remarks` 的方言变体（各家实现不一致，收益不大）。
 - **REALITY 只走 TCP，没有 UDP**：游戏与 QUIC 会受影响，需要 UDP 的客户仍应用
   Shadowsocks 节点。REALITY 节点默认占 443，且必须独占（nginx 让开）。
 - REALITY 的伪装目标（`dest`）需要真实可达、支持 TLS 1.3、证书覆盖 `serverNames`；
-  选错会让握手自己暴露。REALITY 密钥由面板用 libsodium 生成，与 `xray x25519`
-  输出同格式，**换密钥等于换节点**（已发出的订阅链接会全部失效）。
+  选错会让握手自己暴露。`panel:check-reality` 每小时探一次并写回后台，但**它只
+  告诉你目标坏了，不会自动换一个**。
+- REALITY 密钥由面板用 libsodium 生成（与 `xray x25519` 同格式），后台可以一键
+  轮换；**换密钥等于换节点**，已发出的订阅链接会全部失效，客户端必须重新导入。
 - 未做队列消费者，`jobs` 表为空转。
 - **安装程序只支持 MySQL/MariaDB**（`pdo_mysql`），SQLite / PostgreSQL 虽然 Laravel
   支持，但安装页只写了 MySQL 的连接测试与建库逻辑。

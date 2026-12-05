@@ -388,7 +388,7 @@ $rows = Subscription::query()->where('paid_at', '>=', $today->copy()->setTimezon
 | Method | URI | Name | 中间件 |
 | --- | --- | --- | --- |
 | GET | `/` | `home` | — |
-| GET | `/subscription/{token}` | `subscription.show` | `throttle:60,1` |
+| GET | `/subscription/{token}` | `subscription.show` | `throttle:60,1`（`?target=clash\|singbox` 换格式） |
 | GET | `/nodes/install/{token}` | `nodes.install` | `throttle:30,1`（无鉴权，令牌即凭据） |
 | GET/POST | `/login` | `login` / `login.store` | `guest`；POST 另加 `throttle:login` |
 | GET/POST | `/register` | `register` / `register.store` | `guest`；POST 另加 `throttle:register` |
@@ -404,6 +404,7 @@ $rows = Subscription::query()->where('paid_at', '>=', $today->copy()->setTimezon
 | POST | `/admin/nodes/quick` | `admin.nodes.quick` | `auth`,`active`,`admin`（一键安装，无需参数） |
 | POST | `/admin/nodes/provision` | `admin.nodes.provision` | `auth`,`active`,`admin`（高级选项，带参数） |
 | POST | `/admin/nodes/{node}/rotate` | `admin.nodes.rotate` | `auth`,`active`,`admin` |
+| POST | `/admin/nodes/{node}/reality` | `admin.nodes.reality.rotate` | `auth`,`active`,`admin`（轮换 REALITY 密钥，客户端需重新导入） |
 | GET | `/admin/updates` | `admin.updates.index` | `auth`,`active`,`admin` |
 | POST | `/admin/updates/check` | `admin.updates.check` | `auth`,`active`,`admin` |
 | POST | `/admin/updates/source` | `admin.updates.source` | `auth`,`active`,`admin`（保存更新站地址） |
@@ -1185,13 +1186,61 @@ REALITY 的端口：`quickDefaults('vless-reality')` 从 **443** 起找空闲端
 "非常规端口上的 TLS"本身就是个特征。安装脚本用 `ss -lntH` 检查该端口是否已被占用
 并给出警告（不阻断：占用方可能是可以腾走的 nginx）。
 
+#### 伪装目标的健康探测
+
+REALITY 会把无法认证的探测流量代理到 `dest` 那个真实站点。目标一旦换证书、关掉
+TLS 1.3 或下线，伪装就**静默**失效——面板没有任何异常，只有客户端连不上。
+
+`panel:check-reality`（`app/Console/Commands/CheckRealityDest.php`）每小时对每个
+REALITY 节点做一次 TLS 握手（`RealityProbe`），判定三件事并写回
+`nodes.reality_checked_at` / `reality_dest_ok` / `reality_dest_detail`：
+
+| 判定 | 依据 |
+| --- | --- |
+| 目标可达 | 握手成功 |
+| 支持 TLS 1.3 | `crypto_method` 只发 1.3 的 ClientHello，协商不到就失败 |
+| 证书覆盖 SNI | `verify_peer_name` 打开，连接成功即证明匹配 |
+
+**每个 `serverNames` 都要过**：每个名字都会被当成客户端 SNI 发出去，一个不覆盖就是
+那部分客户端的伪装坏了。探测只做握手，不发 HTTP 请求。
+
+命令在发现异常时返回**非零**退出码——伪装失效本来就难发现，cron 至少要能报警。
+
+#### 密钥轮换
+
+后台节点页的「重新生成密钥」走 `POST /admin/nodes/{node}/reality`
+（`admin.nodes.reality.rotate`）。它会换掉私钥、公钥与 short id，并清空探测结果
+（旧密钥的结论对新密钥没有意义）。**代价是该节点的所有客户端必须重新导入订阅**，
+所以前端先 `window.confirm` 一次，服务端也拒绝对非 REALITY 节点执行。
+
+#### 客户端格式
+
+`GET /subscription/{token}?target=clash|singbox` 由
+`app/Services/SubscriptionFormats.php` 生成完整配置：
+
+| target | 形态 | Content-Type |
+| --- | --- | --- |
+| 无 | Base64 URI 列表（原行为） | `text/plain` |
+| `clash` | mihomo YAML：`proxies` + `proxy-groups` + `rules` | `text/yaml` |
+| `singbox` | sing-box JSON：`outbounds` + `route.final` | `application/json` |
+
+两条实现约束：
+
+1. **YAML 标量一律走 `json_encode()`**（`JSON_UNESCAPED_UNICODE`）——JSON 字符串
+   是合法的 YAML 双引号标量，所以节点名里有 `"`、`:`、`#` 都不会破坏文档，也不
+   需要自己写转义。
+2. **账户不可用时仍然返回合法文档**：Clash 只剩 `DIRECT`、sing-box 只剩 `direct`。
+   客户端拿到坏 YAML 会直接报错，比"没有节点"更糟。
+
+未知 `target` 回落到默认 Base64，不返回 4xx：老客户端可能带垃圾参数。
+
 ---
 
 ## 11. 测试
 
 ### 11.1 现状
 
-**237 个用例 / 1253 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；此后新增的用例只跑过 SQLite）。
+**260 个用例 / 1396 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；此后新增的用例只跑过 SQLite）。
 
 ```bash
 php artisan test --compact          # 全量
@@ -1215,6 +1264,9 @@ vendor/bin/phpunit tests/Feature/PanelFlowTest.php
 | `Feature/InstallerResumeTest.php` | 5 | 断点续装的三种分支 |
 | `Unit/NodeConfigBuilderTest.php` | 7 | 每个账户一个 client、`stats`/`policy` 编码成对象而非数组、API 只听 127.0.0.1、空账户仍生成合法配置；REALITY 的 `realitySettings`（`serverNames`/`shortIds` 必须是数组）、WebSocket 的 `wsSettings.path`、空账户在三种协议下都合法 |
 | `Feature/NodeProtocolTest.php` | 8 | 三种协议的订阅 URI（`ss://` 与 `vless://` 的 `pbk`/`sid`/`sni`/`flow`/`path`）、后台建 REALITY 节点且私钥不出现在 props、WebSocket 节点带自己的 path、非法协议被拒、一键安装把协议带进令牌、REALITY 节点必须有 `dest` |
+| `Feature/SubscriptionFormatsTest.php` | 10 | Clash / sing-box 两种完整配置、REALITY 的 `reality-opts`、WebSocket 不带 `tls`、名字里含引号与冒号不破坏 YAML、账户不可用时仍返回合法空文档、未知 target 回落默认格式 |
+| `Feature/RealityDestTest.php` | 7 | 轮换密钥（公钥/私钥/short id 全变且探测结果被清空）、对非 REALITY 节点拒绝轮换、非管理员 403、探测命令写入正常/异常结果、异常时退出码非零、只检查 REALITY 节点、节点页暴露探测结果且不含私钥 |
+| `Unit/RealityProbeTest.php` | 6 | TLS 1.3 才算正常、只支持 1.2 判异常、握手失败带原因、每个 serverNames 都要过、无端口默认 443、空目标不发起连接 |
 | `Feature/InstallerRecoveryTest.php` | 3 | 半成品库的识别与清理 |
 | `Feature/TokenRotationTest.php` | 3 | 节点上报密钥轮换、订阅令牌轮换、不能重置他人令牌 |
 | `Unit/FormatTest.php` | 15 | 3 个方法 + 数据提供用例：字节/容量格式化，含整百、整千等边界 |
@@ -1498,10 +1550,10 @@ vendor/bin/pint --format agent
 | 节点端内核 | **只有 Xray**。ss-libev / ss-rust 没有按用户统计，装上也报不出用量 |
 | 节点端加密方式 | **仅 Shadowsocks 用到**。面板用 `users.secret`（32 位随机串）当密码，所以 **`2022-blake3-*` 系列会起不来**（Xray 要求 base64 密钥）。可用：`aes-256-gcm` / `aes-128-gcm` / `chacha20-ietf-poly1305` |
 | 节点端协议 | `shadowsocks` / `vless-reality` / `vless-ws`，按节点选。**REALITY 与 WebSocket 都没有 UDP**，需要 UDP 的客户仍要走 Shadowsocks 节点 |
-| REALITY 伪装目标 | 由运营者选，面板只给一个默认 `www.microsoft.com:443`。**没有可用性检测**：`dest` 挂掉或证书换了不会有人告诉你，只有客户端连不上 |
+| REALITY 伪装目标 | 由运营者选，面板只给一个默认 `www.microsoft.com:443`。`panel:check-reality` 会探测并写回结果，但**只告诉你坏了，不会自动换一个**；且它依赖 cron，不配就永远是「未检测」 |
 | REALITY 端口 | 默认 443 且需独占。安装脚本只**警告**端口被占，不阻断；装完发现 Xray 起不来要靠 `journalctl -u xray` |
-| REALITY 密钥轮换 | **没有单独入口**。重新生成密钥只能改协议或手工改库，而已发出的订阅链接会立即失效（`pbk` 变了） |
-| 订阅格式 | 只输出 `ss://` 与 `vless://` 两种 URI，**没有** Clash / sing-box 专用配置 |
+| REALITY 密钥轮换 | 后台有一键轮换，但**代价是整个节点的客户端都要重新导入订阅**；没有"双密钥过渡"机制（旧 `pbk` 不会在一段时间内继续可用） |
+| 订阅格式 | Base64 URI 列表 / Clash YAML / sing-box JSON 三种。**没有** v2rayN 的 base64+`#remarks` 方言变体，也没有按套餐拆分多订阅 |
 | 节点重载 | 变更时 `systemctl restart xray`，有 1 秒级中断；没有走 `xray api` 热增删用户。重启后会校验 `is-active`，没起来就回滚上一份配置 |
 | 节点自报地址 | 取请求 IP，容器/NAT/CDN 后面可能上报私网地址；用 `NODE_HOST=…` 覆盖，后台会给内网地址打标记 |
 | 节点端外网依赖 | 安装脚本要能访问 Xray 的下载源。GitHub 不通时用 `PANEL_XRAY_*`（见 `.env.example`）指向镜像，或用 `XRAY_VERSION` + `XRAY_DOWNLOAD_BASE` 环境变量覆盖 |
@@ -1543,6 +1595,9 @@ vendor/bin/pint --format agent
 | 节点安装脚本（bash） | `app/Services/NodeInstallScript.php` |
 | 节点下发的 Xray 配置 | `app/Services/NodeConfigBuilder.php` |
 | 节点协议（可选值与提示文案） | `app/Support/NodeProtocol.php`，见 §10.9 |
+| REALITY 伪装目标探测 | `app/Services/RealityProbe.php` + `app/Console/Commands/CheckRealityDest.php` |
+| Clash / sing-box 订阅 | `app/Services/SubscriptionFormats.php` + `SubscriptionController` |
+| 定时任务 | `routes/console.php`（`panel:check-reality`，每小时） |
 | 节点账户列表 | `app/Services/NodeUserDirectory.php` + `Api\NodeUserListController.php` |
 | 套餐划线路 | `Admin\PlanController` + `resources/js/Pages/Admin/Plans/Index.vue` |
 | 一键安装节点 | `NodeProvisioner::quickDefaults()` + `Admin\NodeController::quickProvision()` |

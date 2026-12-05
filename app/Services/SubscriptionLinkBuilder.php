@@ -39,6 +39,20 @@ class SubscriptionLinkBuilder
     }
 
     /**
+     * The lines this account may use, as models.
+     *
+     * Public so the Clash / sing-box renderers build from exactly the same
+     * eligibility rule instead of re-deriving it (two rules would drift, and
+     * the difference would only show up as a customer missing a line).
+     *
+     * @return Collection<int, Node>
+     */
+    public function nodesFor(User $user): Collection
+    {
+        return $this->eligibleNodes($user);
+    }
+
+    /**
      * The lines this account may use.
      *
      * A plan scopes them; a plan with nothing assigned (or an account with no
