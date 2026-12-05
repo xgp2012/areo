@@ -3,7 +3,7 @@
 namespace App\Console\Commands;
 
 use App\Models\Node;
-use App\Services\RealityProbe;
+use App\Services\RealityDestChecker;
 use App\Support\NodeProtocol;
 use Illuminate\Console\Command;
 
@@ -22,7 +22,7 @@ final class CheckRealityDest extends Command
 
     protected $description = '探测 REALITY 节点的伪装目标（TLS 1.3 + 证书是否覆盖 serverNames）';
 
-    public function handle(RealityProbe $probe): int
+    public function handle(RealityDestChecker $checker): int
     {
         $query = Node::query()->where('protocol', NodeProtocol::VLESS_REALITY);
 
@@ -41,13 +41,7 @@ final class CheckRealityDest extends Command
         $failed = 0;
 
         foreach ($nodes as $node) {
-            $result = $probe->check((string) $node->reality_dest, $node->serverNames());
-
-            $node->forceFill([
-                'reality_checked_at' => now(),
-                'reality_dest_ok' => $result['ok'],
-                'reality_dest_detail' => mb_substr($result['detail'], 0, 190),
-            ])->save();
+            $result = $checker->check($node);
 
             $line = sprintf('#%d %s（%s）', $node->id, $node->name, (string) $node->reality_dest);
 

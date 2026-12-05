@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Admin;
 use App\Http\Controllers\Controller;
 use App\Models\Node;
 use App\Services\NodeProvisioner;
+use App\Services\RealityDestChecker;
 use App\Support\NodeProtocol;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -194,6 +195,27 @@ class NodeController extends Controller
         $node->rotateRealityIdentity();
 
         return back()->with('success', '已重新生成 REALITY 密钥与 short id，旧订阅链接立即失效，请让客户端重新导入。');
+    }
+
+    /**
+     * 立即探测一次伪装目标。
+     *
+     * 平时这件事由节点心跳带着做（见 RealityDestChecker），这里给运维一个
+     * "改完 dest 马上想知道结果"的入口。
+     */
+    public function checkReality(Node $node, RealityDestChecker $checker): RedirectResponse
+    {
+        if (! $node->isReality()) {
+            return back()->withErrors(['reality' => '该节点不是 REALITY 协议，没有伪装目标可探测。']);
+        }
+
+        $result = $checker->check($node);
+
+        if (! $result['ok']) {
+            return back()->with('error', '伪装目标异常：'.$result['detail']);
+        }
+
+        return back()->with('success', '伪装目标正常：'.$result['detail']);
     }
 
     private function validated(Request $request): array

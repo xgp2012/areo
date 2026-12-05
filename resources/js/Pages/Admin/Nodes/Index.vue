@@ -278,6 +278,26 @@ const rotateReality = (node) => {
     });
 };
 
+/* 立即检测是只读探测：后端只把探测结果写回节点行，Inertia 重载 props 后徽章与时间自会刷新。
+   用自己的 busy ref，免得和换钥按钮互相禁用。 */
+const realityCheckId = ref(null);
+
+const checkReality = (node) => {
+    if (realityCheckId.value !== null) {
+        return;
+    }
+
+    router.post(route('admin.nodes.reality.check', node.id), {}, {
+        preserveScroll: true,
+        onStart: () => {
+            realityCheckId.value = node.id;
+        },
+        onFinish: () => {
+            realityCheckId.value = null;
+        },
+    });
+};
+
 /* ------------------------------------------------------------------ */
 /* One-line install                                                    */
 /* ------------------------------------------------------------------ */
@@ -1096,6 +1116,14 @@ const seenLabel = (node) => {
                                                     <span class="probe-when">
                                                         {{ formatTime(node.reality_checked_at) || '从未检测' }}
                                                     </span>
+                                                    <button
+                                                        type="button"
+                                                        class="btn btn-quiet btn-sm"
+                                                        :disabled="realityCheckId === node.id"
+                                                        @click="checkReality(node)"
+                                                    >
+                                                        {{ realityCheckId === node.id ? '检测中…' : '立即检测' }}
+                                                    </button>
                                                     <button
                                                         type="button"
                                                         class="btn btn-quiet btn-sm"

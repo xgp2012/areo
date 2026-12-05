@@ -41,6 +41,10 @@ final class UpdateController extends Controller
             'default_source' => (string) config('panel.update.manifest_url'),
             'check' => $check,
             'last_result' => is_array($lastResult) ? $lastResult : null,
+            // 有备份才能回滚；顺带把站点是否卡在维护模式告诉页面——
+            // 更新中途被打断时，那是唯一能让运维知道该执行 php artisan up 的地方。
+            'latest_backup' => ($backup = $updater->latestBackup()) !== null ? basename($backup) : null,
+            'maintenance' => app()->isDownForMaintenance(),
         ]);
     }
 
@@ -94,5 +98,16 @@ final class UpdateController extends Controller
         }
 
         return back()->with('update_result', $result);
+    }
+
+    /**
+     * 把最近一次备份的代码覆盖回去。
+     *
+     * 只回滚代码，不碰数据库：新版本建过的表和列会留着。这是"新版本起不来"
+     * 的应急出口，不是"迁移写坏了数据"的解药。
+     */
+    public function rollback(PanelUpdater $updater): RedirectResponse
+    {
+        return back()->with('update_result', $updater->rollback());
     }
 }

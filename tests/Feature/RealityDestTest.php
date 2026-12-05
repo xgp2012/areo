@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\Node;
 use App\Models\User;
+use App\Services\RealityDestChecker;
 use App\Services\RealityProbe;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Inertia\Testing\AssertableInertia as Assert;
@@ -149,6 +150,71 @@ class RealityDestTest extends TestCase
                 ->has('nodes.0.reality_checked_at')
                 // 私钥永远不出现在 props 里。
                 ->missing('nodes.0.reality_private_key'));
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* 探测的触发时机 */
+    /* ------------------------------------------------------------------ */
+
+    /**
+     * 探测搭在节点心跳上，所以"多久探一次"这件事必须由面板自己控制——否则
+     * 每个节点每分钟都会让面板去连一次目标站点。
+     */
+    public function test_a_fresh_result_is_not_probed_again(): void
+    {
+        $checker = app(RealityDestChecker::class);
+        $node = $this->realityNode();
+
+        $this->assertTrue($checker->isStale($node), '从没探测过的节点必须先探一次。');
+
+        $node->forceFill(['reality_checked_at' => now()])->save();
+        $this->assertFalse($checker->isStale($node->fresh()));
+
+        $node->forceFill(['reality_checked_at' => now()->subHours(RealityDestChecker::STALE_AFTER_HOURS + 1)])->save();
+        $this->assertTrue($checker->isStale($node->fresh()));
+    }
+
+    public function test_a_shadowsocks_node_is_never_probed(): void
+    {
+        $node = Node::create([
+            'name' => 'SS 节点', 'group' => '默认', 'country_code' => 'JP',
+            'host' => 'ss.example.com', 'port' => 8388, 'method' => 'aes-256-gcm',
+            'protocol' => 'shadowsocks',
+        ]);
+
+        $checker = app(RealityDestChecker::class);
+
+        $this->assertFalse($checker->isStale($node));
+        $this->assertFalse($checker->check($node)['ok']);
+        $this->assertNull($node->fresh()->reality_checked_at);
+    }
+
+    public function test_an_admin_can_probe_on_demand(): void
+    {
+        $node = $this->realityNode();
+        $this->fakeProbe(['ok' => true, 'protocol' => 'TLSv1.3', 'error' => null]);
+
+        $this->actingAs($this->admin())
+            ->post(route('admin.nodes.reality.check', $node))
+            ->assertRedirect()
+            ->assertSessionHas('success');
+
+        $fresh = $node->fresh();
+        $this->assertTrue($fresh->reality_dest_ok);
+        $this->assertNotNull($fresh->reality_checked_at);
+    }
+
+    public function test_a_broken_target_is_reported_back_to_the_admin(): void
+    {
+        $node = $this->realityNode();
+        $this->fakeProbe(['ok' => false, 'protocol' => null, 'error' => '目标只协商到 TLSv1.2']);
+
+        $this->actingAs($this->admin())
+            ->post(route('admin.nodes.reality.check', $node))
+            ->assertRedirect()
+            ->assertSessionHas('error');
+
+        $this->assertFalse($node->fresh()->reality_dest_ok);
     }
 
     /* ------------------------------------------------------------------ */

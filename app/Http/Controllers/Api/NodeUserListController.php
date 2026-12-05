@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\Node;
 use App\Services\NodeUserDirectory;
+use App\Services\RealityDestChecker;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -37,6 +38,18 @@ class NodeUserListController extends Controller
         // Stamped before the 304 branch: a node that has nothing new to say is
         // still alive, and that is the whole point of the heartbeat.
         $node->forceFill(['last_seen_at' => now()])->save();
+
+        /*
+         * REALITY 伪装目标的探测搭这趟顺风车：节点每分钟都会来一次，所以面板
+         * 不需要任何 cron 就有了定时器。`defer()` 让它在响应发出之后才跑——
+         * 一次 TLS 握手要几百毫秒到几秒，绝不能挡在节点的轮询路径上。
+         *
+         * 放在 304 分支之前：稳态下节点拿到的都是 304，而那正是最常见的情形。
+         * 测试里跳过，否则单测会真的去连目标站点。
+         */
+        if (! app()->runningUnitTests()) {
+            defer(fn () => app(RealityDestChecker::class)->checkIfStale($node));
+        }
 
         $payload = $directory->payload($node);
         $etag = '"'.$payload['revision'].'"';

@@ -570,26 +570,38 @@ curl -I https://panel.example.com/composer.json
 - [ ] `/admin` 的用户/节点/套餐/公告页面都能打开
 - [ ] 下单 → 支付（模拟）→ 流量到账
 
-### 14. 定时任务
+### 14. 定时任务（默认不需要配）
 
-现在**有一个**调度任务：`panel:check-reality`，每小时探测一次 REALITY 节点的伪装目标
-（TLS 1.3 + 证书是否覆盖 `serverNames`），结果写回节点行，后台「节点」页的
-「伪装目标」一栏据此显示正常 / 异常。
+**面板不需要 cron。** 伪装目标的探测搭在节点的心跳上：agent 每分钟都会来拉一次账户
+列表，面板在**响应发出之后**顺手探一次过期的目标（每节点 6 小时一次）。所以后台
+「节点」页的「伪装目标」一栏会自己更新，不用配任何计划任务。
 
-不配 cron 也不影响任何功能，只是那一栏会一直显示「未检测」。要让它跑起来：
-宝塔 → 计划任务 → Shell 脚本：
-
-```bash
-cd /www/wwwroot/sspanel && php artisan schedule:run >> /dev/null 2>&1
-```
-
-频率设为「每 1 分钟」。也可以只配一条 cron 直接跑命令本身：
+- 节点离线时不会被探（它本来就没心跳）——用「立即检测」按钮补
+- 想马上知道结果，点节点详情里的「立即检测」
+- 想按固定时间批量跑一遍（或排查问题），才有下面这条命令：
 
 ```bash
-0 * * * * cd /www/wwwroot/sspanel && php artisan panel:check-reality >> /dev/null 2>&1
+cd /www/wwwroot/sspanel && /www/server/php/84/bin/php artisan panel:check-reality
 ```
 
-伪装失效是静默的（目标换证书、关掉 TLS 1.3、或者下线），只有这条任务会发现。
+**只有真的要用命令定时跑，才需要在宝塔里配计划任务**（面板 → 计划任务 → 添加任务）：
+
+| 字段 | 填什么 |
+| --- | --- |
+| 任务类型 | Shell 脚本 |
+| 执行周期 | N 小时 → 1 小时 |
+| 脚本内容 | `cd /www/wwwroot/sspanel && /www/server/php/84/bin/php artisan panel:check-reality >> /dev/null 2>&1` |
+
+三个坑（都会让任务静默失败）：
+
+1. **必须写 PHP 绝对路径**。cron 的 `PATH` 里没有宝塔的 PHP，写 `php` 会报
+   `php: command not found`，而输出被 `>> /dev/null` 吞掉，看起来像"跑了但没效果"。
+   宝塔的 PHP 在 `/www/server/php/<版本>/bin/php`。
+2. **必须 `cd` 到站点根目录**，`artisan` 靠当前目录找 `bootstrap/app.php`。
+3. 目录路径不要带结尾斜杠。
+
+> 命令发现异常时返回非零退出码，宝塔「任务日志」里会显示失败——这是有意的。
+> 但既然心跳已经在探，配 cron 属于**可选项**，不是部署步骤。
 
 ### 15. 常见问题
 
@@ -729,8 +741,9 @@ php artisan config:cache && php artisan route:cache && php artisan view:cache
 
 ### 6. 定时任务
 
-配了 cron 才会跑 `panel:check-reality`（每小时探测 REALITY 伪装目标）；不配也能跑，
-只是「伪装目标」一栏一直是「未检测」：
+**不需要配**。伪装目标的探测搭在节点心跳上（节点每分钟轮询时，面板在响应之后顺手
+探一次过期的目标），面板没有任何必须靠 cron 才能工作的功能。想按固定时间跑
+`panel:check-reality` 时才需要，见「定时任务」一节。
 
 ```
 * * * * * cd /www/wwwroot/sspanel && php artisan schedule:run >> /dev/null 2>&1
@@ -825,17 +838,39 @@ php publish.php \
 ```
 比对版本 → 比对清单里的 min_php（本机太旧就停在这里，不下载）
         → 下载 → 校验 SHA-256（不符直接丢弃）
+        → 清单版本 vs 包内 VERSION 交叉校验（串版本就中止）
         → 备份 app/ config/ routes/ resources/ database/ public/ 到 storage/app/updates/backup-<时间>.zip
-        → 解压 → 逐文件覆盖（跳过 .env*、storage/、node_modules/、release/）
+        → 进维护模式（此后访客看到 503）
+        → 解压 → 逐文件覆盖（跳过 .env*、storage/、node_modules/、release/；
+                              内容没变的文件直接跳过）
+        → 列出待执行迁移
         → php artisan migrate --force
         → php artisan optimize:clear
+        → 退出维护模式
 ```
+
+### 更新期间会看到什么
+
+- 覆盖 + 迁移那几十秒，**访客拿到的是 503 维护页**，不是 500 错误页
+- 只有一次更新能跑：第二个「立即更新」会被拒绝（避免两个管理员互相踩）
+- 迁移失败时页面会明说「代码是新的、表结构是旧的」，并给出修复命令
+- 如果请求被服务器强杀，站点可能**卡在维护模式**：后台会显示一条红色横幅，服务器上执行
+  `php artisan up` 即可恢复
+
+### 回滚
+
+后台「系统更新」页底部有**回滚到上一版**：把最近一份备份的代码覆盖回去。
+
+它只回滚**代码**——数据库结构不会跟着退（新版本建过的表、加过的列都还在），新版本
+新增的文件也不会被删。所以它能救"新版本起不来"，救不了"迁移写坏了数据"。
 
 ### 三条注意事项
 
-- **不要在低配机上边跑流量边更新**：包里有 `vendor`，近七千个文件，覆盖期间面板可能几十秒不可用
+- **不要在低配机上边跑流量边更新**：包里有 `vendor`，近七千个文件；维护模式能挡住访客，
+  但覆盖本身仍然要花时间
 - **更新前先手动备份数据库**：自动备份只覆盖代码，不含 MySQL
-- **回滚是手工的**：把 `storage/app/updates/backup-*.zip` 解压回站点根目录即可（自动回滚没做，见开发文档 §14）
+- **迁移失败别急着重装**：先看页面上的迁移输出，能修就修；修不了用「回滚到上一版」把
+  代码退回去，数据库那边按备份恢复
 
 ---
 

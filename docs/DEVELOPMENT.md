@@ -405,10 +405,12 @@ $rows = Subscription::query()->where('paid_at', '>=', $today->copy()->setTimezon
 | POST | `/admin/nodes/provision` | `admin.nodes.provision` | `auth`,`active`,`admin`（高级选项，带参数） |
 | POST | `/admin/nodes/{node}/rotate` | `admin.nodes.rotate` | `auth`,`active`,`admin` |
 | POST | `/admin/nodes/{node}/reality` | `admin.nodes.reality.rotate` | `auth`,`active`,`admin`（轮换 REALITY 密钥，客户端需重新导入） |
+| POST | `/admin/nodes/{node}/reality/check` | `admin.nodes.reality.check` | `auth`,`active`,`admin`（立即探测伪装目标） |
 | GET | `/admin/updates` | `admin.updates.index` | `auth`,`active`,`admin` |
 | POST | `/admin/updates/check` | `admin.updates.check` | `auth`,`active`,`admin` |
 | POST | `/admin/updates/source` | `admin.updates.source` | `auth`,`active`,`admin`（保存更新站地址） |
 | POST | `/admin/updates/apply` | `admin.updates.apply` | `auth`,`active`,`admin` |
+| POST | `/admin/updates/rollback` | `admin.updates.rollback` | `auth`,`active`,`admin`（回滚代码，不动数据库） |
 | GET | `/admin/settings` | `admin.settings.index` | `auth`,`active`,`admin` |
 | POST | `/admin/settings` | `admin.settings.update` | `auth`,`active`,`admin` |
 | POST | `/admin/settings/icon` | `admin.settings.icon` | `auth`,`active`,`admin`（上传站点图标） |
@@ -1142,17 +1144,51 @@ git tag v1.0.2 && git push origin v1.0.2
 `PanelUpdater::apply()` 的顺序是有讲究的：
 
 ```
+0. Cache::lock('panel:update', 900)                ← 两个管理员同时点会互相踩
 1. 归档必须在 staging 目录内（realpath 前缀比较）   ← 否则 ../ 就能覆盖任意文件
 2. 必须含 artisan 与 app/                          ← 挡掉"随便一个 zip"
 3. sha256 复核                                     ← 不符就中止，一个文件都不动
-4. 备份 app/ config/ routes/ resources/ database/ public/
-5. 解压到 staging/staging-<ts>/ 后逐文件覆盖        ← 跳过 .env*、storage/、node_modules/、release/
-6. migrate --force → optimize:clear
+4. 清单版本 vs 包内 VERSION 交叉校验                ← 串版本会让面板永远"有新版本"
+5. 备份 app/ config/ routes/ resources/ database/ public/
+6. artisan down                                    ← 从这里开始访客看到 503
+7. 解压到 staging/staging-<ts>/ 后逐文件覆盖        ← 跳过 .env*、storage/、node_modules/、release/
+   内容相同的文件直接跳过                           ← 一次补丁里绝大多数文件都是原样
+8. 列出待执行迁移（预览，失败不影响流程）
+9. migrate --force → optimize:clear
+10. artisan up（在 finally 里，失败也要退）         ← 迁移挂了站点也得先能访问
 ```
 
-备份放在**覆盖之前**：反过来的话，第 5 步中途失败就没有可回滚的东西了。
+备份放在**覆盖之前**：反过来的话，第 7 步中途失败就没有可回滚的东西了。
 `set_time_limit(0)` 是必须的——含 `vendor` 的包近七千个文件，30 秒的默认上限会把请求砍在中间，
 留下一个一半新一半旧的站点。
+
+**维护模式为什么夹在第 6–10 步之间**：覆盖期间站点必然半新半旧，与其让访客撞 500，
+不如给一个正经的 503。它必须在 `finally` 里退出——迁移失败时运维更需要进得去后台。
+
+**维护模式可能卡住**：请求如果被 PHP 强杀在 6 和 10 之间，`storage/framework/down`
+会留下。后台更新页会显示一条横幅提醒（`maintenance` prop），修复方式是
+`php artisan up`。重跑一次更新也会自动解除。
+
+**内容相同的文件为什么跳过**：一次补丁更新里 vendor、字体、没动过的源码都是原样，
+写它们既慢又拉长了"半新半旧"的窗口。比较顺序是**先比大小再比哈希**
+（`xxh128`，不可用时退回 `md5`），所以绝大多数不同文件在第一步就被排除了。
+
+**版本交叉校验**：清单说 1.0.7、包里写着 1.0.6 说明镜像或发布流程串了版本。
+装上去之后 `config('panel.version')` 永远是旧的，面板会一直提示更新同一个版本。
+包内没有 `VERSION` 时跳过这一项（兼容手工包）。
+
+**迁移失败之后**：代码已经是新的、表结构还是旧的。`apply()` 返回明确的中文错误并
+保留备份路径，运维要么修好再跑 `migrate --force`，要么用「回滚到上一版」把代码退回去。
+
+### 10.8.1 回滚
+
+`PanelUpdater::rollback()` 把 `staging/backup-<ts>.zip` 里**最近的一份**覆盖回去，
+同样夹在维护模式里。它只回滚**代码**：
+
+- 数据库结构不跟着退，新版本建过的表、加过的列都还在
+- 覆盖是"只增不减"，新版本新增的文件不会被删掉
+
+所以它能救"新版本起不来"，救不了"迁移写坏了数据"——后者只能靠数据库备份。
 
 ### 10.9 节点协议
 
@@ -1191,9 +1227,20 @@ REALITY 的端口：`quickDefaults('vless-reality')` 从 **443** 起找空闲端
 REALITY 会把无法认证的探测流量代理到 `dest` 那个真实站点。目标一旦换证书、关掉
 TLS 1.3 或下线，伪装就**静默**失效——面板没有任何异常，只有客户端连不上。
 
-`panel:check-reality`（`app/Console/Commands/CheckRealityDest.php`）每小时对每个
-REALITY 节点做一次 TLS 握手（`RealityProbe`），判定三件事并写回
-`nodes.reality_checked_at` / `reality_dest_ok` / `reality_dest_detail`：
+**探测不需要 cron。** 节点 agent 每分钟都会来拉一次账户列表
+（`GET /api/nodes/{node}/users`），面板在**响应发出之后**（`defer()`）顺手探一次
+过期的目标。这比调度任务更好：没有外部依赖、每台节点自带节拍、离线节点自然不会被探。
+
+`RealityDestChecker`（`app/Services/RealityDestChecker.php`）决定"该不该探"：
+
+| 情况 | 行为 |
+| --- | --- |
+| `reality_checked_at` 为空 | 探 |
+| 上次探测超过 `STALE_AFTER_HOURS`（6 小时） | 探 |
+| 结果还新鲜 | 跳过 |
+| 不是 REALITY 节点 | 永远不探 |
+
+判定三件事并写回 `nodes.reality_checked_at` / `reality_dest_ok` / `reality_dest_detail`：
 
 | 判定 | 依据 |
 | --- | --- |
@@ -1204,7 +1251,15 @@ REALITY 节点做一次 TLS 握手（`RealityProbe`），判定三件事并写�
 **每个 `serverNames` 都要过**：每个名字都会被当成客户端 SNI 发出去，一个不覆盖就是
 那部分客户端的伪装坏了。探测只做握手，不发 HTTP 请求。
 
-命令在发现异常时返回**非零**退出码——伪装失效本来就难发现，cron 至少要能报警。
+为什么用 `defer()` 而不是同步探：一次 TLS 握手要几百毫秒到几秒，放在节点的轮询
+路径上会把"拉账户列表"拖慢成超时。测试里跳过（`app()->runningUnitTests()`），
+否则单测会真的去连目标站点。
+
+另外两个入口：
+
+- **后台「立即检测」**：`POST /admin/nodes/{node}/reality/check`，改完 `dest` 马上验一次
+- **命令**：`php artisan panel:check-reality`，给"想按固定时间跑"或"批量补探"的场合；
+  **不配 cron 也完全不影响功能**
 
 #### 密钥轮换
 
@@ -1240,7 +1295,7 @@ REALITY 节点做一次 TLS 握手（`RealityProbe`），判定三件事并写�
 
 ### 11.1 现状
 
-**260 个用例 / 1396 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；此后新增的用例只跑过 SQLite）。
+**271 个用例 / 1440 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；此后新增的用例只跑过 SQLite）。
 
 ```bash
 php artisan test --compact          # 全量
@@ -1265,7 +1320,8 @@ vendor/bin/phpunit tests/Feature/PanelFlowTest.php
 | `Unit/NodeConfigBuilderTest.php` | 7 | 每个账户一个 client、`stats`/`policy` 编码成对象而非数组、API 只听 127.0.0.1、空账户仍生成合法配置；REALITY 的 `realitySettings`（`serverNames`/`shortIds` 必须是数组）、WebSocket 的 `wsSettings.path`、空账户在三种协议下都合法 |
 | `Feature/NodeProtocolTest.php` | 8 | 三种协议的订阅 URI（`ss://` 与 `vless://` 的 `pbk`/`sid`/`sni`/`flow`/`path`）、后台建 REALITY 节点且私钥不出现在 props、WebSocket 节点带自己的 path、非法协议被拒、一键安装把协议带进令牌、REALITY 节点必须有 `dest` |
 | `Feature/SubscriptionFormatsTest.php` | 10 | Clash / sing-box 两种完整配置、REALITY 的 `reality-opts`、WebSocket 不带 `tls`、名字里含引号与冒号不破坏 YAML、账户不可用时仍返回合法空文档、未知 target 回落默认格式 |
-| `Feature/RealityDestTest.php` | 7 | 轮换密钥（公钥/私钥/short id 全变且探测结果被清空）、对非 REALITY 节点拒绝轮换、非管理员 403、探测命令写入正常/异常结果、异常时退出码非零、只检查 REALITY 节点、节点页暴露探测结果且不含私钥 |
+| `Feature/RealityDestTest.php` | 11 | 轮换密钥（公钥/私钥/short id 全变且探测结果被清空）、对非 REALITY 节点拒绝轮换、非管理员 403、探测命令写入正常/异常结果、异常时退出码非零、只检查 REALITY 节点、节点页暴露探测结果且不含私钥；结果新鲜时不重探、Shadowsocks 节点永不探、后台「立即检测」写入结果、目标异常时回显 error |
+| `Feature/PanelUpdateSafetyTest.php` | 7 | 清单版本与包内 `VERSION` 不一致时拒绝（且不产生备份）、版本一致时能过这一关、包里没有 VERSION 时不比对、并发更新被锁拒绝、无备份时回滚被拒、`latestBackup()` 取最新一份、更新页暴露备份与维护模式状态 |
 | `Unit/RealityProbeTest.php` | 6 | TLS 1.3 才算正常、只支持 1.2 判异常、握手失败带原因、每个 serverNames 都要过、无端口默认 443、空目标不发起连接 |
 | `Feature/InstallerRecoveryTest.php` | 3 | 半成品库的识别与清理 |
 | `Feature/TokenRotationTest.php` | 3 | 节点上报密钥轮换、订阅令牌轮换、不能重置他人令牌 |
@@ -1550,7 +1606,7 @@ vendor/bin/pint --format agent
 | 节点端内核 | **只有 Xray**。ss-libev / ss-rust 没有按用户统计，装上也报不出用量 |
 | 节点端加密方式 | **仅 Shadowsocks 用到**。面板用 `users.secret`（32 位随机串）当密码，所以 **`2022-blake3-*` 系列会起不来**（Xray 要求 base64 密钥）。可用：`aes-256-gcm` / `aes-128-gcm` / `chacha20-ietf-poly1305` |
 | 节点端协议 | `shadowsocks` / `vless-reality` / `vless-ws`，按节点选。**REALITY 与 WebSocket 都没有 UDP**，需要 UDP 的客户仍要走 Shadowsocks 节点 |
-| REALITY 伪装目标 | 由运营者选，面板只给一个默认 `www.microsoft.com:443`。`panel:check-reality` 会探测并写回结果，但**只告诉你坏了，不会自动换一个**；且它依赖 cron，不配就永远是「未检测」 |
+| REALITY 伪装目标 | 由运营者选，面板只给一个默认 `www.microsoft.com:443`。探测搭在节点心跳上（响应后 `defer`，每节点 6 小时一次），**不需要 cron**；但节点离线时不会被探，只能靠后台「立即检测」补。它**只告诉你坏了，不会自动换目标** |
 | REALITY 端口 | 默认 443 且需独占。安装脚本只**警告**端口被占，不阻断；装完发现 Xray 起不来要靠 `journalctl -u xray` |
 | REALITY 密钥轮换 | 后台有一键轮换，但**代价是整个节点的客户端都要重新导入订阅**；没有"双密钥过渡"机制（旧 `pbk` 不会在一段时间内继续可用） |
 | 订阅格式 | Base64 URI 列表 / Clash YAML / sing-box JSON 三种。**没有** v2rayN 的 base64+`#remarks` 方言变体，也没有按套餐拆分多订阅 |
@@ -1560,11 +1616,11 @@ vendor/bin/pint --format agent
 | 节点健康 | 只有 `last_seen_at` 心跳，**没有** CPU/连接数/延迟采集，也没有离线告警 |
 | 节点删除 | 删掉节点行后，那台机器上的 agent 会持续 401/403 并无限重试，**不会自停**；要手动 `systemctl disable --now aero-node` |
 | 一台机器多节点 | **不支持**：`/etc/aero-node`、`aero-node.service`、Xray 的 10085 端口都是单实例的 |
-| 更新的回滚 | **手工**：自动备份到 `storage/app/updates/backup-*.zip`，但没有"一键回滚"按钮，也没做覆盖失败后的自动还原 |
+| 更新的回滚 | 后台有「回滚到上一版」（用最近一份备份），但**只回代码**：数据库结构不回退，新版本新增的文件也不会被删 |
 | 更新的完整性 | 只校验 **SHA-256**（清单里给）。没有签名验证，所以更新源被拿下就等于能推任意代码——更新源必须是你自己的机器 |
 | 更新的删除 | 覆盖是"只增不减"：新版本删掉的文件不会被清理，残留文件通常无害，但不要指望更新后目录和发布包完全一致 |
-| 更新期间的可用性 | 覆盖近七千个文件期间面板会短暂不可用，没有维护模式自动切换 |
-| 更新的并发 | 没有加锁：两个管理员同时点"立即更新"会互相踩。单人运维场景够用 |
+| 更新期间的可用性 | 覆盖与迁移期间进维护模式（访客看到 503）。**请求被强杀时可能卡在维护模式**，后台有横幅提示，修复靠 `php artisan up` |
+| 更新的并发 | 已用 `Cache::lock` 串行化，第二个更新会被拒绝。锁依赖缓存驱动——`array` 驱动只在单进程内有效 |
 | 更新站 | 是仓库里的独立目录 `updates-site/`，**不随面板发布包一起发**（面板是客户端，不需要它）。当前托管在 GitHub Pages（自定义域名），仓库一变公开，包也随即可被任何人下载 |
 | 更新站的托管 | 绑在 GitHub 上：仓库/账号出问题，更新链就断。想摆脱这一点就把 `updates-site/` 整个目录传到自己的静态主机，只改后台里填的地址 |
 | 仓库对象格式 | 当前仓库是 **SHA-256**（非默认），`actions/checkout` 不支持，工作流用 `git clone` 绕开。老版本 git（< 2.29）克隆不了这个仓库 |

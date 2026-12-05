@@ -20,10 +20,13 @@ const props = defineProps({
         }),
     },
     last_result: { type: Object, default: null },
+    latest_backup: { type: String, default: null },
+    maintenance: { type: Boolean, default: false },
 });
 
 const checking = ref(false);
 const applying = ref(false);
+const rollingBack = ref(false);
 
 /* 更新站是独立部署的另一个站点，地址存在 settings 表里：换源不该要求登
    服务器改 .env 再 config:cache，所以这里直接可编辑。 */
@@ -65,6 +68,31 @@ const applyUpdate = () => {
         preserveScroll: true,
         onStart: () => (applying.value = true),
         onFinish: () => (applying.value = false),
+    });
+};
+
+/* 备份可能还没生成过，空串也当“没有”，否则会显示一个空 chip。 */
+const hasBackup = computed(
+    () => typeof props.latest_backup === 'string' && props.latest_backup.trim() !== '',
+);
+
+/* 回滚只换代码：数据库迁移已经跑过，表和列都留着，所以在确认框里说清楚。 */
+const rollback = () => {
+    const message = [
+        `确认回滚到 ${props.latest_backup}？`,
+        '',
+        '只回滚代码，不回退数据库；新版本加过的表和列会保留。',
+        '回滚会覆盖当前程序文件，过程中面板可能短暂不可用，请勿关闭本页。',
+    ].join('\n');
+
+    if (! window.confirm(message)) {
+        return;
+    }
+
+    router.post(route('admin.updates.rollback'), {}, {
+        preserveScroll: true,
+        onStart: () => (rollingBack.value = true),
+        onFinish: () => (rollingBack.value = false),
     });
 };
 
@@ -112,6 +140,16 @@ const releasedLabel = computed(() => formatTime(props.check.manifest?.released_a
         <Head title="系统更新" />
 
         <div class="page">
+            <!-- 更新中断会把站点停在维护模式：访客打不开，得先告诉管理员怎么恢复 -->
+            <div v-if="maintenance" class="panel maintenance-banner" role="status">
+                <p class="maintenance-title">站点正处于维护模式</p>
+                <p class="maintenance-body">
+                    访客现在打开站点会看到 503。如果上次更新中途中断，请在服务器上执行
+                    <code class="banner-code">php artisan up</code>
+                    恢复访问。
+                </p>
+            </div>
+
             <header class="page-head enter">
                 <div>
                     <h1 class="page-title">系统更新</h1>
@@ -251,6 +289,45 @@ const releasedLabel = computed(() => formatTime(props.check.manifest?.released_a
                 </div>
             </section>
 
+            <!-- ---------------------------- 回滚 ---------------------------- -->
+            <section class="panel enter enter-2">
+                <div class="panel-header">
+                    <span class="panel-title">回滚</span>
+                    <span class="badge" :class="hasBackup ? 'badge-warn' : 'badge'">
+                        {{ hasBackup ? '有可用备份' : '暂无备份' }}
+                    </span>
+                </div>
+
+                <div class="panel-body rollback-body">
+                    <p class="rollback-note">
+                        回滚会把程序文件还原成最近一次备份的样子，只回滚代码，不回退数据库。
+                    </p>
+
+                    <template v-if="hasBackup">
+                        <div class="backup-row">
+                            <span class="label">最近备份</span>
+                            <code class="backup-chip">{{ latest_backup }}</code>
+                        </div>
+
+                        <div class="rollback-actions">
+                            <button
+                                type="button"
+                                class="btn btn-danger"
+                                :disabled="rollingBack"
+                                @click="rollback"
+                            >
+                                {{ rollingBack ? '回滚中…' : '回滚到上一版' }}
+                            </button>
+                            <span class="hint">数据库不回退，新版本建过的表和列会保留。</span>
+                        </div>
+                    </template>
+
+                    <p v-else class="rollback-empty">
+                        还没有可用的备份（每次更新前都会自动生成一份）
+                    </p>
+                </div>
+            </section>
+
             <!-- ------------------------ 上次执行结果 ------------------------ -->
             <section v-if="last_result" class="panel enter enter-3">
                 <div class="panel-header">
@@ -332,6 +409,46 @@ const releasedLabel = computed(() => formatTime(props.check.manifest?.released_a
     border-radius: 5px;
     background: var(--color-ink-950);
     color: var(--color-paper);
+    white-space: nowrap;
+}
+
+/* --------------------------- 维护模式提示 --------------------------- */
+.maintenance-banner {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    padding: 0.9rem 1.05rem;
+    border-color: rgba(245, 196, 81, 0.35);
+    border-left: 2px solid var(--color-warn);
+    border-radius: 0 var(--radius-panel) var(--radius-panel) 0;
+    background: rgba(245, 196, 81, 0.08);
+}
+
+.maintenance-title {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: 0.9375rem;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: var(--color-warn);
+}
+
+.maintenance-body {
+    margin: 0;
+    max-width: 72ch;
+    font-size: 0.8125rem;
+    line-height: 1.7;
+    color: var(--color-muted);
+}
+
+.banner-code {
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    padding: 0.08rem 0.35rem;
+    border: 1px solid rgba(245, 196, 81, 0.3);
+    border-radius: 5px;
+    background: var(--color-ink-950);
+    color: var(--color-warn);
     white-space: nowrap;
 }
 
@@ -488,6 +605,56 @@ const releasedLabel = computed(() => formatTime(props.check.manifest?.released_a
 .status-idle {
     margin: 0;
     padding-top: 1.1rem;
+    border-top: 1px solid var(--line);
+    font-size: 0.875rem;
+    color: var(--color-faint);
+}
+
+/* ----------------------------- 回滚 -------------------------------- */
+.rollback-body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.9rem;
+}
+
+.rollback-note {
+    margin: 0;
+    max-width: 66ch;
+    font-size: 0.875rem;
+    line-height: 1.7;
+    color: var(--color-muted);
+}
+
+.backup-row {
+    display: flex;
+    align-items: baseline;
+    gap: 0.9rem;
+    flex-wrap: wrap;
+}
+
+.backup-chip {
+    padding: 0.28rem 0.55rem;
+    border: 1px solid var(--line-strong);
+    border-radius: 7px;
+    background: var(--color-ink-950);
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    color: var(--color-paper);
+    overflow-wrap: anywhere;
+}
+
+.rollback-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    padding-top: 0.9rem;
+    border-top: 1px solid var(--line);
+}
+
+.rollback-empty {
+    margin: 0;
+    padding-top: 0.9rem;
     border-top: 1px solid var(--line);
     font-size: 0.875rem;
     color: var(--color-faint);

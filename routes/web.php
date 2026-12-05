@@ -84,6 +84,8 @@ Route::middleware(['auth', 'active', 'admin'])->prefix('admin')->name('admin.')-
     Route::post('/nodes/{node}/rotate', [AdminNodeController::class, 'rotate'])->name('nodes.rotate');
     // 轮换 REALITY 密钥：会让该节点的所有客户端失效，后台会先确认一次。
     Route::post('/nodes/{node}/reality', [AdminNodeController::class, 'rotateReality'])->name('nodes.reality.rotate');
+    // 立即探测伪装目标（平时由节点心跳带着做，不需要 cron）。
+    Route::post('/nodes/{node}/reality/check', [AdminNodeController::class, 'checkReality'])->name('nodes.reality.check');
 
     Route::get('/plans', [AdminPlanController::class, 'index'])->name('plans.index');
     Route::post('/plans', [AdminPlanController::class, 'store'])->name('plans.store');
@@ -110,4 +112,6 @@ Route::middleware(['auth', 'active', 'admin'])->prefix('admin')->name('admin.')-
     Route::post('/updates/check', [AdminUpdateController::class, 'check'])->name('updates.check');
     Route::post('/updates/source', [AdminUpdateController::class, 'saveSource'])->name('updates.source');
     Route::post('/updates/apply', [AdminUpdateController::class, 'apply'])->name('updates.apply');
+    // 用最近一次备份回滚代码（不动数据库）。
+    Route::post('/updates/rollback', [AdminUpdateController::class, 'rollback'])->name('updates.rollback');
 });
