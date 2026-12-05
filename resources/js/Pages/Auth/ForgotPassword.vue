@@ -1,0 +1,301 @@
+<script setup>
+import { Head, Link, useForm } from '@inertiajs/vue3';
+import BrandMark from '@/Components/BrandMark.vue';
+
+defineProps({
+    status: { type: String, default: null },
+    mailConfigured: { type: Boolean, default: false },
+});
+
+const form = useForm({ email: '' });
+
+const submit = () => {
+    form.post(route('password.email'));
+};
+</script>
+
+<template>
+    <Head title="忘记密码" />
+
+    <div class="auth-shell">
+        <div class="auth-grid">
+            <div class="auth-visual">
+                <Link :href="route('home')" class="auth-brand">
+                    <BrandMark :size="22" />
+                    <span class="auth-brand-name">Aero Panel</span>
+                </Link>
+
+                <div class="auth-visual-body">
+                    <p class="auth-kicker">登机牌 / Boarding pass</p>
+                    <h1 class="auth-title">找回你的<br />登机牌。</h1>
+                    <p class="auth-note">
+                        填写注册时用的邮箱，我们会寄出一封带着重置链接的邮件。链接只能用一次，几十分钟后自动作废。
+                    </p>
+                </div>
+
+                <ul class="auth-facts">
+                    <li>链接发到你的注册邮箱，不在页面上显示</li>
+                    <li>重置后所有旧的登录会话都会失效</li>
+                </ul>
+            </div>
+
+            <div class="auth-form-side">
+                <div class="auth-form-wrap">
+                    <h2 class="auth-form-title">重置密码</h2>
+                    <p class="auth-form-sub">
+                        想起来了？<Link :href="route('login')" class="auth-link">返回登录</Link>
+                    </p>
+
+                    <div v-if="status" class="auth-status">{{ status }}</div>
+
+                    <div v-if="!mailConfigured" class="auth-warn">
+                        <p class="auth-warn-title">邮件暂时发不出去</p>
+                        <p class="auth-warn-note">
+                            本站还没有配置 SMTP，重置邮件无法投递。请联系站长在后台完成邮件设置后再试。
+                        </p>
+                    </div>
+
+                    <form class="auth-form" @submit.prevent="submit">
+                        <div class="field">
+                            <label for="email" class="field-label">邮箱</label>
+                            <input
+                                id="email"
+                                v-model="form.email"
+                                type="email"
+                                class="input"
+                                autocomplete="email"
+                                autofocus
+                                required
+                                :aria-invalid="!!form.errors.email"
+                            />
+                            <p v-if="form.errors.email" class="field-error">{{ form.errors.email }}</p>
+                        </div>
+
+                        <button type="submit" class="btn btn-primary auth-submit" :disabled="form.processing">
+                            {{ form.processing ? '发送中…' : '发送重置链接' }}
+                        </button>
+                    </form>
+
+                    <p class="auth-foot">
+                        <Link :href="route('login')" class="auth-link">想起来了，返回登录</Link>
+                    </p>
+                </div>
+            </div>
+        </div>
+    </div>
+</template>
+
+<style scoped>
+.auth-shell {
+    min-height: 100vh;
+    display: grid;
+    place-items: center;
+    padding: 1.25rem;
+}
+
+.auth-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
+    width: min(64rem, 100%);
+    min-height: min(36rem, calc(100vh - 2.5rem));
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    overflow: hidden;
+    background: var(--color-ink-900);
+    box-shadow: 0 40px 100px -60px rgba(0, 0, 0, 0.9);
+}
+
+/* ------------------------------- visual ---------------------------- */
+.auth-visual {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 2rem;
+    padding: 1.85rem 1.9rem;
+    background:
+        linear-gradient(155deg, rgba(245, 196, 81, 0.1), transparent 55%),
+        linear-gradient(0deg, rgba(255, 138, 76, 0.06), transparent 60%),
+        var(--color-ink-850);
+    border-right: 1px solid var(--line);
+    position: relative;
+    overflow: hidden;
+}
+
+.auth-visual::after {
+    content: '';
+    position: absolute;
+    inset: auto -20% -55% -20%;
+    height: 70%;
+    background: radial-gradient(closest-side, rgba(255, 138, 76, 0.14), transparent);
+    pointer-events: none;
+}
+
+.auth-brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    position: relative;
+    z-index: 1;
+}
+
+.auth-brand-name {
+    font-family: var(--font-display);
+    font-size: 1rem;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+}
+
+.auth-visual-body {
+    position: relative;
+    z-index: 1;
+}
+
+.auth-kicker {
+    font-family: var(--font-mono);
+    font-size: 0.6875rem;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--color-warn);
+    margin: 0 0 0.9rem;
+}
+
+.auth-title {
+    font-size: clamp(2.2rem, 3.6vw, 3rem);
+    line-height: 1.02;
+    letter-spacing: -0.04em;
+    margin: 0 0 1rem;
+}
+
+.auth-note {
+    margin: 0;
+    max-width: 24rem;
+    font-size: 0.9375rem;
+    line-height: 1.65;
+    color: color-mix(in srgb, var(--color-paper) 72%, transparent);
+}
+
+.auth-facts {
+    list-style: none;
+    margin: 0;
+    padding: 1.1rem 0 0;
+    border-top: 1px solid var(--line-strong);
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    font-size: 0.8125rem;
+    line-height: 1.5;
+    color: color-mix(in srgb, var(--color-paper) 62%, transparent);
+    position: relative;
+    z-index: 1;
+}
+
+/* -------------------------------- form ----------------------------- */
+.auth-form-side {
+    display: grid;
+    place-items: center;
+    padding: 2.25rem 1.75rem;
+    background: var(--color-ink-950);
+}
+
+.auth-form-wrap {
+    width: min(23rem, 100%);
+}
+
+.auth-form-title {
+    font-size: 1.5rem;
+    margin: 0 0 0.4rem;
+    letter-spacing: -0.025em;
+}
+
+.auth-form-sub {
+    margin: 0 0 1.85rem;
+    font-size: 0.875rem;
+    color: var(--color-muted);
+}
+
+.auth-link {
+    color: var(--color-flare);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+}
+
+.auth-status {
+    margin-bottom: 1rem;
+    padding: 0.55rem 0.75rem;
+    border-radius: 8px;
+    border: 1px solid rgba(55, 214, 168, 0.3);
+    background: rgba(55, 214, 168, 0.08);
+    font-size: 0.8125rem;
+    line-height: 1.55;
+    color: var(--color-signal);
+}
+
+.auth-warn {
+    margin-bottom: 1.15rem;
+    padding: 0.7rem 0.85rem;
+    border-radius: 8px;
+    border: 1px solid color-mix(in srgb, var(--color-warn) 38%, transparent);
+    background: color-mix(in srgb, var(--color-warn) 10%, transparent);
+}
+
+.auth-warn-title {
+    margin: 0 0 0.3rem;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: var(--color-warn);
+}
+
+.auth-warn-note {
+    margin: 0;
+    font-size: 0.75rem;
+    line-height: 1.6;
+    color: color-mix(in srgb, var(--color-warn) 78%, var(--color-paper));
+}
+
+.auth-form {
+    display: flex;
+    flex-direction: column;
+    gap: 1.05rem;
+}
+
+.field {
+    display: flex;
+    flex-direction: column;
+}
+
+.auth-submit {
+    margin-top: 0.35rem;
+    width: 100%;
+    padding-block: 0.65rem;
+}
+
+.auth-foot {
+    margin: 1.5rem 0 0;
+    padding-top: 1.15rem;
+    border-top: 1px solid var(--line);
+    font-size: 0.8125rem;
+    color: var(--color-muted);
+}
+
+@media (max-width: 860px) {
+    .auth-grid {
+        grid-template-columns: minmax(0, 1fr);
+        min-height: 0;
+    }
+
+    .auth-visual {
+        border-right: none;
+        border-bottom: 1px solid var(--line);
+        padding: 1.5rem;
+        gap: 1.5rem;
+    }
+
+    .auth-facts {
+        display: none;
+    }
+
+    .auth-form-side {
+        padding: 1.75rem 1.4rem 2rem;
+    }
+}
+</style>

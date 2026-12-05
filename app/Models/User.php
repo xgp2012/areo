@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Mail\ResetPasswordMail;
 use Database\Factories\UserFactory;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -10,6 +11,7 @@ use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Throwable;
@@ -193,6 +195,19 @@ class User extends Authenticatable
     public function canConnect(): bool
     {
         return $this->is_active && ! $this->isExpired() && $this->trafficRemaining() > 0;
+    }
+
+    /**
+     * 用面板自己的中文邮件，而不是 Laravel 自带的英文通知。
+     *
+     * 令牌仍然由 `Password` broker 生成与校验（过期、节流、一次性都是它的事），
+     * 这里只换信封。
+     */
+    public function sendPasswordResetNotification($token): void
+    {
+        $url = url(route('password.reset', ['token' => $token, 'email' => $this->email], false));
+
+        Mail::to((string) $this->email)->send(new ResetPasswordMail($this, $url));
     }
 
     /**

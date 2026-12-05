@@ -391,6 +391,10 @@ $rows = Subscription::query()->where('paid_at', '>=', $today->copy()->setTimezon
 | GET | `/subscription/{token}` | `subscription.show` | `throttle:60,1`（`?target=clash\|singbox` 换格式） |
 | GET | `/email/verify/{id}/{hash}` | `verification.verify` | `signed` + `throttle:12,1`（邮件里的验证链接） |
 | POST | `/email/verification/resend` | `verification.resend` | `throttle:6,1`（登录页的重发按钮） |
+| GET | `/forgot-password` | `password.request` | `guest` |
+| POST | `/forgot-password` | `password.email` | `guest` + `throttle:6,1` |
+| GET | `/reset-password/{token}` | `password.reset` | `guest` |
+| POST | `/reset-password` | `password.update` | `guest` + `throttle:6,1` |
 | GET | `/nodes/install/{token}` | `nodes.install` | `throttle:30,1`（无鉴权，令牌即凭据） |
 | GET/POST | `/login` | `login` / `login.store` | `guest`；POST 另加 `throttle:login` |
 | GET/POST | `/register` | `register` / `register.store` | `guest`；POST 另加 `throttle:register` |
@@ -1336,13 +1340,34 @@ URL 里另带 `sha1(email)`，改邮箱就让旧链接作废。点开即验证�
 **重发**：`POST /email/verification/resend` 按 IP 限流 6/分，且对"邮箱不存在"与
 "已发送"回同一句话——区分开就等于给了一个账号探测器。
 
+#### 密码找回
+
+`GET|POST /forgot-password` → 邮件里的 `GET /reset-password/{token}` →
+`POST /reset-password`。
+
+令牌的**过期（60 分钟）、节流（60 秒）、一次性**全部由 Laravel 的 `Password` broker
+负责（`config/auth.php` 的 `passwords.users`），不自己实现——这类逻辑手写一次就是
+一次漏洞。面板只做两件事：
+
+1. 换信封：`User::sendPasswordResetNotification()` 发自己的中文 `ResetPasswordMail`，
+   而不是 Laravel 自带的英文通知。
+2. 重置成功后的副作用：`revokeSessions()` 吊销旧会话与 remember-me 令牌（密码泄露
+   时这一步不能少），并把未验证的账号顺手标记为已验证——能重置就证明持有这个邮箱，
+   否则开了强制验证的用户重置完还是登不进去。
+
+**不泄露邮箱是否存在**：`POST /forgot-password` 无论邮箱在不在，都回同一句
+"如果该邮箱已注册，邮件已发出"。
+
+**没配 SMTP 时页面会明说**：`Auth/ForgotPassword` 拿到 `mailConfigured`，否则用户会
+一直等一封永远不来的信。
+
 ---
 
 ## 11. 测试
 
 ### 11.1 现状
 
-**287 个用例 / 1540 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；此后新增的用例只跑过 SQLite）。
+**298 个用例 / 1596 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；此后新增的用例只跑过 SQLite）。
 
 ```bash
 php artisan test --compact          # 全量
@@ -1357,6 +1382,7 @@ vendor/bin/phpunit tests/Feature/PanelFlowTest.php
 | `Feature/PanelUpdateTest.php` | 17 | 更新源地址存 settings 且压过 `.env`、后台保存/清空/非法 URL、按保存的地址发请求、新版本判定、同版本不更新、上游 500、`min_php` 太新时拒绝、staging 外归档被拒、sha256 不符、非管理员 403、**版本号来自 `VERSION` 且不含 BOM** |
 | `Feature/SettingsTest.php` | 14 | 站点设置：游客/非管理员拦截、五个键回显、保存落库、超长名称与非法配色被拒且不落半份、图标上传（PNG 生效、`.php` 与 SVG 被挡、删除后回落内置）、站点名与配色进共享 props、配色落进 Blade 外壳的 CSS 变量与 `theme-color`、默认 favicon 是内置机翼标 |
 | `Feature/MailSettingsTest.php` | 16 | SMTP 保存与回显、密码加密入库、留空不改密码、端口/加密方式校验、`apply()` 只在配好时写 config、注册发信（强制验证关/开两种分支）、未验证不能登录、签名链接验证并登录、签名被改判 403、重发不泄露邮箱是否存在、测试邮件发送与未配置报错 |
+| `Feature/PasswordResetTest.php` | 11 | 忘记密码页与 `mailConfigured` 提示、未知邮箱回同一句话且不发信、已知邮箱收到重置邮件、有效令牌改密码、重置吊销 remember-me、重置顺带验证未验证账号、无效令牌被拒、令牌不能重放、两次密码不一致、重置页带回 token 与 email |
 | `Feature/InstallerTest.php` | 18 | 安装器校验、指纹、锁、CSRF、版本下限、环境未就绪拒绝提交 |
 | `Feature/AdminFormsTest.php` | 14 | 后台改用户不清空未提交字段、搜索通配符与长度、金额上限、`activePlanName` 过期判定 |
 | `Feature/InstallerHardeningTest.php` | 14 | 令牌不被陌生人覆盖、可见的 `site_url`、半装识别与重建、打包校验失败即非零退出、发布包排除表、切库后重建缓存驱动 |
@@ -1635,7 +1661,7 @@ vendor/bin/pint --format agent
 | --- | --- |
 | 支付 | **模拟**。点确认即置为已支付并发流量，未接任何网关 |
 | 工单 | 表 + 模型 + 关系已就绪，**没有用户端页面和路由** |
-| 密码找回 | **没有**。SMTP 已经通了，但「忘记密码」页面、重置令牌的收发都还没做 |
+| 密码找回 | 已接入（`Password` broker + 自己的中文邮件）；**没有**"当前密码确认"式的自助改密页面，改密码只能走邮件链接或后台改 |
 | 邮件发送 | 同步发送，**没有队列重试**（`jobs` 表空转）。SMTP 挂掉就是这一封没发出去，用户得自己重发 |
 | 节点延迟探测 | **没有**。只有 `nodes.load` 这个人工/外部写入的负载值 |
 | 流量自动重置 | 有 `traffic_reset_at` 字段，**没有调度任务**去执行重置；买套餐时才会清零 |
@@ -1718,6 +1744,7 @@ vendor/bin/pint --format agent
 | SMTP 配置（存在 settings 表） | `app/Support/MailSettings.php`，见 §10.10 |
 | 验证邮件的发送与签名链接 | `app/Support/EmailVerification.php` + `app/Mail/VerifyEmail.php` |
 | 验证链接落点 / 重发 | `app/Http/Controllers/EmailVerificationController.php` |
+| 密码找回 | `Auth\PasswordResetController.php` + `app/Mail/ResetPasswordMail.php` |
 | 版本号与更新源 | `config/panel.php` 的 `version` / `update`，见 §10.6 |
 | Inertia 页面目录 | `config/inertia.php`（`resources/js/Pages` 的大小写，见 §13.3） |
 | 发布流水线 | `.github/workflows/release.yml`，见 §10.7 |

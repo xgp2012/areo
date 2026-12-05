@@ -119,6 +119,10 @@ const resend = () => {
                             <p v-if="form.errors.password" class="field-error">{{ form.errors.password }}</p>
                         </div>
 
+                        <p class="auth-forgot">
+                            <Link :href="route('password.request')" class="auth-link">忘记密码？</Link>
+                        </p>
+
                         <label class="check">
                             <input v-model="form.remember" type="checkbox" class="check-input" />
                             <span>保持登录状态</span>
@@ -333,6 +337,12 @@ const resend = () => {
     margin-top: 0.35rem;
     width: 100%;
     padding-block: 0.65rem;
+}
+
+.auth-forgot {
+    margin: -0.45rem 0 0;
+    text-align: right;
+    font-size: 0.8125rem;
 }
 
 /* ---------------------------- resend block -------------------------- */
