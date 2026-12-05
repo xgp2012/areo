@@ -182,7 +182,7 @@ app/
 ├── Http/
 │   ├── Controllers/
 │   │   ├── Admin/                后台（需 admin 中间件）
-│   │   ├── Api/                  TrafficReportController
+│   │   ├── Api/                  TrafficReport / NodeUserList / NodeRegistration
 │   │   ├── Auth/                 Login / Register
 │   │   ├── HomeController        首页
 │   │   ├── DashboardController   用户控制台
@@ -246,12 +246,14 @@ config/inertia.php                页面目录的真实大小写（见 §13.3）
 
 ## 5. 数据模型
 
-**16 张表** + Laravel 自己的 `migrations` 记录表（4 个迁移文件）。
-`users` 在主迁移里，业务表在 `create_panel_tables` 里。
+**18 张表** + Laravel 自己的 `migrations` 记录表（**6 个迁移文件**）。
+`users` 在 `0001_01_01_*` 里，业务表在 `create_panel_tables` 里，
+节点接入那几张表（`node_plan` / `node_provision_tokens` / `nodes.last_seen_at`）
+在第二个业务迁移 `2026_02_01_000000_add_node_provisioning_tables` 里，
+`subscriptions` 的两个查询索引在 `2026_12_05_064923_add_subscription_lookup_indexes` 里。
 
-> 节点接入那几张表（`node_plan` / `node_provision_tokens` / `nodes.last_seen_at`）
-> 放在第二个业务迁移 `2026_02_01_000000_add_node_provisioning_tables` 里，
-> 所以现在是 **18 张表**、5 个迁移文件。
+> 18 张里含 Laravel 自带的 `sessions` / `cache` / `cache_locks` / `jobs` /
+> `job_batches` / `failed_jobs` / `password_reset_tokens`，业务表是 11 张。
 
 ### 5.1 关系图
 
@@ -1121,7 +1123,7 @@ git tag v1.0.2 && git push origin v1.0.2
 
 ### 11.1 现状
 
-**207 个用例 / 995 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；本轮新增用例只跑过 SQLite）。
+**212 个用例 / 1041 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；此后新增的用例只跑过 SQLite）。
 
 ```bash
 php artisan test --compact          # 全量
@@ -1131,7 +1133,7 @@ vendor/bin/phpunit tests/Feature/PanelFlowTest.php
 
 | 文件 | 用例 | 覆盖 |
 | --- | --- | --- |
-| `Feature/PanelFlowTest.php` | 44 | 业务主线：注册、登录、下单、支付、续费、订阅、后台 CRUD、权限、限流、对外口径、免费套餐领取上限、订单二次发放、停用账户吊销会话 |
+| `Feature/PanelFlowTest.php` | 47 | 业务主线：注册、登录、下单、支付、续费、订阅、后台 CRUD、权限、限流、对外口径、免费套餐领取上限、订单二次发放、停用账户吊销会话、控制台套餐名的过期判定、后台用户列表取最新已付订单 |
 | `Feature/NodeProvisioningTest.php` | 36 | 生成安装命令（按访问域名生成，不用 `APP_URL`）、令牌过期/复用/不可探测、脚本内容与引号逃逸、HTTPS 守卫排在注册之前、内核镜像源可配、注册建节点、上报 IP 与 `NODE_HOST`、账户下发只含可连接账户、按套餐筛账户、revision 稳定性、ETag/304（304 仍算心跳）、心跳、内网地址标记、节点页在线态、一键安装免参数、端口自动避让、上报国家改名、令牌自带国家码不被覆盖、非法国家码 |
 | `Feature/PanelUpdateTest.php` | 17 | 更新源地址存 settings 且压过 `.env`、后台保存/清空/非法 URL、按保存的地址发请求、新版本判定、同版本不更新、上游 500、`min_php` 太新时拒绝、staging 外归档被拒、sha256 不符、非管理员 403、**版本号来自 `VERSION` 且不含 BOM** |
 | `Feature/InstallerTest.php` | 18 | 安装器校验、指纹、锁、CSRF、版本下限、环境未就绪拒绝提交 |
@@ -1140,12 +1142,12 @@ vendor/bin/phpunit tests/Feature/PanelFlowTest.php
 | `Feature/TrafficReportTest.php` | 10 | 上报鉴权、累加、跳过未知 uuid、重复 uuid、批量与单值上限、异常粒度 |
 | `Feature/AbuseLimitsTest.php` | 6 | 注册/下单/订阅轮询限流、未安装时 API 返回 503、亚字节格式化、订单号碰撞重试 |
 | `Feature/PlanNodeAssignmentTest.php` | 7 | 订阅只输出套餐线路、空勾选回落全部、无套餐账户、只挂停用节点、后台勾选与清空、非法 node_id、套餐页可选项 |
-| `Feature/ReportingTest.php` | 5 | 30 天曲线按天求和、曲线与合计一致、展示时区分桶、`recorded_on` 时区、空账户 |
+| `Feature/ReportingTest.php` | 7 | 30 天曲线按天求和、曲线与合计一致、展示时区分桶、`recorded_on` 时区、空账户、收入曲线按本地日分桶、**图表不得逐行取流量**（只允许聚合查询） |
 | `Feature/InstallerResumeTest.php` | 5 | 断点续装的三种分支 |
 | `Unit/NodeConfigBuilderTest.php` | 4 | 每个账户一个 client、`stats`/`policy` 编码成对象而非数组、API 只听 127.0.0.1、空账户仍生成合法配置 |
 | `Feature/InstallerRecoveryTest.php` | 3 | 半成品库的识别与清理 |
 | `Feature/TokenRotationTest.php` | 3 | 节点上报密钥轮换、订阅令牌轮换、不能重置他人令牌 |
-| `Unit/FormatTest.php` | 3（13 个数据提供用例） | 字节/容量格式化，含整百、整千等边界 |
+| `Unit/FormatTest.php` | 15 | 3 个方法 + 数据提供用例：字节/容量格式化，含整百、整千等边界 |
 | `Unit/EnvFileTest.php` | 4 | `.env` 转义（含 `$`、`"`、`\`、换行） |
 | `Unit/ExampleTest.php` / `Feature/ExampleTest.php` | 各 1 | 框架自带 |
 

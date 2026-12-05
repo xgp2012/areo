@@ -439,11 +439,11 @@ npm ci && npm run build
 php artisan panel:package --with-vendor
 ```
 
-产物在 `release/aero-panel-<时间戳>.zip`，约 18 MB，内含：
+产物在 `release/aero-panel-<时间戳>.zip`，约 **9 MB / 6900 个文件**，内含：
 
 - 全部应用代码
-- `vendor/`（9601 个文件）
-- `public/build/`（34 个文件，前端产物）
+- `vendor/`（**只含生产依赖**：`--with-vendor` 会在临时目录里用 `composer install --no-dev` 重装一份，不会把 `laravel/boost` 这类开发依赖带进线上）
+- `public/build/`（前端产物）
 - `public/.htaccess`、`.env.example`
 
 上传解压到 `/www/wwwroot/sspanel`，然后把运行目录设为 `/public`，直接打开 `/install`
@@ -932,23 +932,30 @@ FLUSH PRIVILEGES;
 
 ```
 app/
-├── Console/Commands/         PanelPackage（panel:package）、LockInstaller、
+├── Console/Commands/         PackageRelease（panel:package）、LockInstaller、
 │                             UnlockInstaller（panel:lock-installer / panel:unlock-installer）
 ├── Http/
 │   ├── Controllers/
 │   │   ├── Auth/            LoginController, RegisterController
-│   │   ├── Admin/           Dashboard, User, Node, Plan, Order, Announcement
+│   │   ├── Admin/           Dashboard, User, Node, Plan, Order, Announcement, Update
+│   │   ├── Api/             TrafficReport（流量上报）, NodeUserList（账户下发）,
+│   │   │                    NodeRegistration（兑换安装令牌）
 │   │   ├── HomeController
 │   │   ├── DashboardController
-│   │   ├── InstallController    网页安装程序（独立于 Inertia）
-│   │   ├── PlanController       套餐列表 / 下单 / 支付
-│   │   └── SubscriptionController  订阅链接输出
-│   └── Middleware/         HandleInertiaRequests, EnsureUserIsAdmin,
+│   │   ├── InstallController            网页安装程序（独立于 Inertia）
+│   │   ├── PlanController               套餐列表 / 下单 / 支付
+│   │   ├── SubscriptionController       订阅链接输出
+│   │   ├── SubscriptionTokenController  重置订阅令牌
+│   │   └── NodeInstallController        节点安装脚本出口（令牌即凭据）
+│   └── Middleware/         HandleInertiaRequests, EnsureUserIsAdmin, EnsureUserIsActive,
 │                           RedirectToInstaller, EnsurePanelIsNotInstalled
-├── Models/                 User, Node, Plan, Subscription, TrafficLog,
-│                           Announcement, Ticket, TicketMessage, Setting
-├── Services/               SubscriptionLinkBuilder
-└── Support/                Format（字节/金额/百分比/时间）, Installer, EnvFile
+├── Models/                 User, Node, Plan, Subscription, TrafficLog, Announcement,
+│                           Ticket, TicketMessage, Setting, NodeProvisionToken
+├── Services/               SubscriptionLinkBuilder, PlanActivation, NodeProvisioner,
+│                           NodeInstallScript, NodeConfigBuilder, NodeUserDirectory,
+│                           PanelUpdater
+└── Support/                Format（字节/金额/百分比/时间）, Installer, EnvFile,
+                            SiteStats（对外数字的唯一来源）, CountryNames
 
 resources/
 ├── views/installer.php     安装页（纯 PHP 模板，不依赖 Blade 缓存与 Vite）
@@ -1031,7 +1038,7 @@ cd D:\TZZ\sspanel
 D:\TZZ\tools\php84\php.exe artisan test
 ```
 
-覆盖 142 个用例（711 个断言）：首页渲染、首页统计随数据库变化、套餐订阅数取自真实已付订单、
+覆盖 212 个用例（1041 个断言）：首页渲染、首页统计随数据库变化、套餐订阅数取自真实已付订单、
 注册、登录、登录页实时统计、停用拒登、停用账户当场吊销会话（含 remember-me）、
 登录 / 注册 / 下单 / 订阅轮询限流、
 下单支付、余额不足与透支、免费套餐发货与每账户一次领取上限、续费叠加剩余天数、
@@ -1124,7 +1131,7 @@ innodb_default_row_format=dynamic
 - 数据库支持 MySQL 5.7+ 与 8.0+；**MySQL 5.6 及以下不支持**（5.6 的 InnoDB
   在此配置下放不下 utf8mb4 的 `varchar(255)` 唯一索引），安装程序会直接拒绝。
 - **MariaDB 未实测**：代码路径按 MariaDB 分支放行，但没有在真实 MariaDB 上跑过迁移。
-- 发布包体积约 18 MB（含 `vendor/` 与 `public/build/`），没有做增量更新，
+- 发布包体积约 9 MB（含 `vendor/` 与 `public/build/`），没有做增量更新，
   每次更新都是整包替换。
 
 ### 本次改动的验证范围
