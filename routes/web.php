@@ -6,6 +6,7 @@ use App\Http\Controllers\Admin\NodeController as AdminNodeController;
 use App\Http\Controllers\Admin\OrderController as AdminOrderController;
 use App\Http\Controllers\Admin\PlanController as AdminPlanController;
 use App\Http\Controllers\Admin\SettingController as AdminSettingController;
+use App\Http\Controllers\Admin\TicketController as AdminTicketController;
 use App\Http\Controllers\Admin\UpdateController as AdminUpdateController;
 use App\Http\Controllers\Admin\UserController as AdminUserController;
 use App\Http\Controllers\Auth\LoginController;
@@ -18,6 +19,7 @@ use App\Http\Controllers\NodeInstallController;
 use App\Http\Controllers\PlanController;
 use App\Http\Controllers\SubscriptionController;
 use App\Http\Controllers\SubscriptionTokenController;
+use App\Http\Controllers\TicketController;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/', HomeController::class)->name('home');
@@ -87,6 +89,16 @@ Route::middleware(['auth', 'active'])->group(function () {
         ->name('plans.subscribe');
     Route::get('/orders/{subscription}', [PlanController::class, 'checkout'])->name('plans.checkout');
     Route::post('/orders/{subscription}/pay', [PlanController::class, 'pay'])->name('plans.pay');
+
+    /*
+     * 工单：只能看到自己的。限流是为了挡住"提一百个工单"这种骚扰，
+     * 正常用户一天也不会碰到 10 次。
+     */
+    Route::get('/tickets', [TicketController::class, 'index'])->name('tickets.index');
+    Route::post('/tickets', [TicketController::class, 'store'])->middleware('throttle:10,1')->name('tickets.store');
+    Route::get('/tickets/{ticket}', [TicketController::class, 'show'])->name('tickets.show');
+    Route::post('/tickets/{ticket}/messages', [TicketController::class, 'reply'])->middleware('throttle:20,1')->name('tickets.reply');
+    Route::post('/tickets/{ticket}/close', [TicketController::class, 'close'])->name('tickets.close');
 });
 
 Route::middleware(['auth', 'active', 'admin'])->prefix('admin')->name('admin.')->group(function () {
@@ -125,6 +137,12 @@ Route::middleware(['auth', 'active', 'admin'])->prefix('admin')->name('admin.')-
     Route::post('/announcements', [AdminAnnouncementController::class, 'store'])->name('announcements.store');
     Route::put('/announcements/{announcement}', [AdminAnnouncementController::class, 'update'])->name('announcements.update');
     Route::delete('/announcements/{announcement}', [AdminAnnouncementController::class, 'destroy'])->name('announcements.destroy');
+
+    // 工单：回复写进 ticket_messages.is_staff，关闭是显式动作。
+    Route::get('/tickets', [AdminTicketController::class, 'index'])->name('tickets.index');
+    Route::get('/tickets/{ticket}', [AdminTicketController::class, 'show'])->name('tickets.show');
+    Route::post('/tickets/{ticket}/messages', [AdminTicketController::class, 'reply'])->name('tickets.reply');
+    Route::put('/tickets/{ticket}', [AdminTicketController::class, 'update'])->name('tickets.update');
 
     // 站点设置：名称、标语、客服邮箱、配色风格与站点图标。存在 `settings`
     // 表里，改完立刻生效，不需要登服务器改 `.env` 再 `config:cache`。

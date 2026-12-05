@@ -395,6 +395,11 @@ $rows = Subscription::query()->where('paid_at', '>=', $today->copy()->setTimezon
 | POST | `/forgot-password` | `password.email` | `guest` + `throttle:6,1` |
 | GET | `/reset-password/{token}` | `password.reset` | `guest` |
 | POST | `/reset-password` | `password.update` | `guest` + `throttle:6,1` |
+| GET | `/tickets` | `tickets.index` | `auth`,`active`（只看自己的） |
+| POST | `/tickets` | `tickets.store` | `auth`,`active` + `throttle:10,1` |
+| GET | `/tickets/{ticket}` | `tickets.show` | `auth`,`active`（别人的工单 404） |
+| POST | `/tickets/{ticket}/messages` | `tickets.reply` | `auth`,`active` + `throttle:20,1` |
+| POST | `/tickets/{ticket}/close` | `tickets.close` | `auth`,`active` |
 | GET | `/nodes/install/{token}` | `nodes.install` | `throttle:30,1`（无鉴权，令牌即凭据） |
 | GET/POST | `/login` | `login` / `login.store` | `guest`；POST 另加 `throttle:login` |
 | GET/POST | `/register` | `register` / `register.store` | `guest`；POST 另加 `throttle:register` |
@@ -412,6 +417,8 @@ $rows = Subscription::query()->where('paid_at', '>=', $today->copy()->setTimezon
 | POST | `/admin/nodes/{node}/rotate` | `admin.nodes.rotate` | `auth`,`active`,`admin` |
 | POST | `/admin/nodes/{node}/reality` | `admin.nodes.reality.rotate` | `auth`,`active`,`admin`（轮换 REALITY 密钥，客户端需重新导入） |
 | POST | `/admin/nodes/{node}/reality/check` | `admin.nodes.reality.check` | `auth`,`active`,`admin`（立即探测伪装目标） |
+| POST | `/admin/tickets/{ticket}/messages` | `admin.tickets.reply` | `auth`,`active`,`admin` |
+| PUT | `/admin/tickets/{ticket}` | `admin.tickets.update` | `auth`,`active`,`admin`（关闭 / 重开） |
 | GET | `/admin/updates` | `admin.updates.index` | `auth`,`active`,`admin` |
 | POST | `/admin/updates/check` | `admin.updates.check` | `auth`,`active`,`admin` |
 | POST | `/admin/updates/source` | `admin.updates.source` | `auth`,`active`,`admin`（保存更新站地址） |
@@ -1361,13 +1368,41 @@ URL 里另带 `sha1(email)`，改邮箱就让旧链接作废。点开即验证�
 **没配 SMTP 时页面会明说**：`Auth/ForgotPassword` 拿到 `mailConfigured`，否则用户会
 一直等一封永远不来的信。
 
+### 10.11 工单
+
+两张表早就建好了（`tickets` / `ticket_messages`），一直没界面。现在补齐：
+
+| 路由 | 谁 | 说明 |
+| --- | --- | --- |
+| `GET /tickets` | 用户 | 自己的工单列表 + 提交表单 |
+| `POST /tickets` | 用户 | 建单，**首条消息在同一个事务里写入** |
+| `GET /tickets/{ticket}` | 用户 | 详情与对话 |
+| `POST /tickets/{ticket}/messages` | 用户 | 追问 |
+| `POST /tickets/{ticket}/close` | 用户 | 关闭 |
+| `GET /admin/tickets` | 管理员 | 全部工单，按 `?status=open` / `?status=closed` 筛 |
+| `GET /admin/tickets/{ticket}` | 管理员 | 详情 |
+| `POST /admin/tickets/{ticket}/messages` | 管理员 | 以客服身份回复（`is_staff = true`） |
+| `PUT /admin/tickets/{ticket}` | 管理员 | 关闭 / 重开 |
+
+三条行为规则，改之前先看：
+
+1. **越权返回 404，不是 403**。403 等于告诉对方"这个 id 存在"，工单内容是私密的。
+2. **用户追问已关闭的工单会自动重开**（`status = open`，`closed_at = null`）。否则
+   用户补充了信息，工单却永远沉在"已关闭"里没人看。
+3. **管理员回复不改状态**。关闭是运维的显式动作，不该被一次回复顺手做掉——
+   和规则 2 是两种不同的语义，别合并。
+
+限流：建单 10 次/分、回复 20 次/分（按 IP），挡住刷屏式骚扰。
+
+**没有做的事**：附件、站内通知/邮件提醒、客服分配、未读标记。
+
 ---
 
 ## 11. 测试
 
 ### 11.1 现状
 
-**298 个用例 / 1596 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；此后新增的用例只跑过 SQLite）。
+**311 个用例 / 1656 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；此后新增的用例只跑过 SQLite）。
 
 ```bash
 php artisan test --compact          # 全量
@@ -1383,6 +1418,7 @@ vendor/bin/phpunit tests/Feature/PanelFlowTest.php
 | `Feature/SettingsTest.php` | 14 | 站点设置：游客/非管理员拦截、五个键回显、保存落库、超长名称与非法配色被拒且不落半份、图标上传（PNG 生效、`.php` 与 SVG 被挡、删除后回落内置）、站点名与配色进共享 props、配色落进 Blade 外壳的 CSS 变量与 `theme-color`、默认 favicon 是内置机翼标 |
 | `Feature/MailSettingsTest.php` | 16 | SMTP 保存与回显、密码加密入库、留空不改密码、端口/加密方式校验、`apply()` 只在配好时写 config、注册发信（强制验证关/开两种分支）、未验证不能登录、签名链接验证并登录、签名被改判 403、重发不泄露邮箱是否存在、测试邮件发送与未配置报错 |
 | `Feature/PasswordResetTest.php` | 11 | 忘记密码页与 `mailConfigured` 提示、未知邮箱回同一句话且不发信、已知邮箱收到重置邮件、有效令牌改密码、重置吊销 remember-me、重置顺带验证未验证账号、无效令牌被拒、令牌不能重放、两次密码不一致、重置页带回 token 与 email |
+| `Feature/TicketTest.php` | 13 | 游客跳登录、只能看到自己的工单、建单（含首条消息）、缺标题被拒、越权读/回复别人的工单 404、追问已关闭的工单自动重开、自己关闭、管理员看全部并回复（`is_staff`）、管理员回复不改状态、关闭/重开、非管理员 403 |
 | `Feature/InstallerTest.php` | 18 | 安装器校验、指纹、锁、CSRF、版本下限、环境未就绪拒绝提交 |
 | `Feature/AdminFormsTest.php` | 14 | 后台改用户不清空未提交字段、搜索通配符与长度、金额上限、`activePlanName` 过期判定 |
 | `Feature/InstallerHardeningTest.php` | 14 | 令牌不被陌生人覆盖、可见的 `site_url`、半装识别与重建、打包校验失败即非零退出、发布包排除表、切库后重建缓存驱动 |
@@ -1660,7 +1696,7 @@ vendor/bin/pint --format agent
 | 项目 | 状态 |
 | --- | --- |
 | 支付 | **模拟**。点确认即置为已支付并发流量，未接任何网关 |
-| 工单 | 表 + 模型 + 关系已就绪，**没有用户端页面和路由** |
+| 工单 | 已接入（用户端 + 后台）。**没有**附件、站内通知、客服分配、未读标记；回复不会发邮件提醒 |
 | 密码找回 | 已接入（`Password` broker + 自己的中文邮件）；**没有**"当前密码确认"式的自助改密页面，改密码只能走邮件链接或后台改 |
 | 邮件发送 | 同步发送，**没有队列重试**（`jobs` 表空转）。SMTP 挂掉就是这一封没发出去，用户得自己重发 |
 | 节点延迟探测 | **没有**。只有 `nodes.load` 这个人工/外部写入的负载值 |
@@ -1745,6 +1781,7 @@ vendor/bin/pint --format agent
 | 验证邮件的发送与签名链接 | `app/Support/EmailVerification.php` + `app/Mail/VerifyEmail.php` |
 | 验证链接落点 / 重发 | `app/Http/Controllers/EmailVerificationController.php` |
 | 密码找回 | `Auth\PasswordResetController.php` + `app/Mail/ResetPasswordMail.php` |
+| 工单（用户端 / 后台） | `TicketController.php` + `Admin\TicketController.php`，见 §10.11 |
 | 版本号与更新源 | `config/panel.php` 的 `version` / `update`，见 §10.6 |
 | Inertia 页面目录 | `config/inertia.php`（`resources/js/Pages` 的大小写，见 §13.3） |
 | 发布流水线 | `.github/workflows/release.yml`，见 §10.7 |
