@@ -3,7 +3,20 @@
 面向**修改这份代码的人**。部署安装请看 [README.md](../README.md)，本文只讲代码怎么组织、
 为什么这么组织、改哪里、怎么验证。
 
----
+## 0. 从哪开始读
+
+文档有两千多行，按你的目的挑：
+
+| 你要做的事 | 先读 |
+| --- | --- |
+| 第一次接手，想搞清整体 | §3 技术栈 → §4 架构 → §5 数据模型 |
+| 加一个后台页面 / 表单 | §8 前端（含 §8.4 新增页面清单）→ §13.1 代码风格 |
+| 改业务流程（下单、发货、工单、退款） | §6 业务主线 → §10.11–§10.13 |
+| 动节点、协议、安装脚本 | §10.3 节点接入 → §10.9 协议 → §10.14–§10.17 |
+| 改更新 / 发版 / CI | §10.6–§10.8 → §12 打包发布 |
+| 写测试 | §11.1 现状 → §11.4 写测试的约定 |
+| 踩到怪问题 | §13.3 已经踩过的坑（60+ 条，先搜一下） |
+| 想确认"某功能到底做没做" | §14 已知边界 —— **以这里为准，不要猜** |
 
 ## 1. 这份文档与 README 的分工
 
@@ -175,64 +188,95 @@ SET GLOBAL innodb_default_row_format = 'dynamic';
 
 ```
 app/
-├── Console/Commands/
-│   ├── PackageRelease.php        panel:package      打发布包
-│   ├── LockInstaller.php         panel:lock-installer
-│   └── UnlockInstaller.php       panel:unlock-installer
+├── Console/Commands/              8 个命令，速查见 §12.3
+│   ├── PackageRelease.php         panel:package          打发布包
+│   ├── LockInstaller.php          panel:lock-installer
+│   ├── UnlockInstaller.php        panel:unlock-installer
+│   ├── CheckRealityDest.php       panel:check-reality    REALITY 伪装目标探测
+│   ├── CheckNodeLatency.php       panel:check-latency    面板→节点 TCP 延迟
+│   ├── NotifyExpiring.php         panel:notify-expiring  到期 / 流量提醒
+│   ├── AlertOfflineNodes.php      panel:alert-offline    掉线汇总告警
+│   └── BackupDatabase.php         panel:backup           数据库导出
 ├── Http/
 │   ├── Controllers/
-│   │   ├── Admin/                后台（需 admin 中间件）
-│   │   ├── Api/                  TrafficReport / NodeUserList / NodeRegistration
-│   │   ├── Auth/                 Login / Register
-│   │   ├── HomeController        首页
-│   │   ├── DashboardController   用户控制台
-│   │   ├── PlanController        套餐 / 下单 / 支付
-│   │   ├── SubscriptionController 订阅链接出口
+│   │   ├── Admin/                 后台（需 admin 中间件）：Dashboard / User / Node / Plan /
+│   │   │                          Order / Announcement / Ticket / Setting / Update
+│   │   ├── Api/                   TrafficReport / NodeUserList / NodeRegistration
+│   │   ├── Auth/                  Login / Register / PasswordReset
+│   │   ├── HomeController         首页
+│   │   ├── DashboardController    用户控制台
+│   │   ├── PlanController         套餐 / 下单 / 支付
+│   │   ├── TicketController       用户端工单
+│   │   ├── SubscriptionController 订阅出口（base64 / clash / singbox）
 │   │   ├── SubscriptionTokenController 重置订阅令牌
+│   │   ├── EmailVerificationController 验证链接落点 + 重发
 │   │   ├── NodeInstallController  节点安装脚本出口（令牌即凭据）
-│   │   └── InstallController     安装向导
+│   │   └── InstallController      安装向导
 │   └── Middleware/
 │       ├── RedirectToInstaller.php
 │       ├── EnsurePanelIsNotInstalled.php
 │       ├── EnsureUserIsActive.php      停用账户当场吊销会话
 │       ├── EnsureUserIsAdmin.php
 │       └── HandleInertiaRequests.php
-├── Models/                       10 个模型，见 §5
+├── Mail/                          5 个邮件（都不排队，见 §10.13 / §10.10）
+│   ├── VerifyEmail.php            注册验证
+│   ├── ResetPasswordMail.php      密码找回
+│   ├── AccountReminder.php        到期 / 流量提醒
+│   ├── NodeOfflineAlert.php       掉线告警（给运营者）
+│   └── TicketReply.php            工单回复（给用户）
+├── Models/                        11 个模型，见 §5
 ├── Services/
-│   ├── SubscriptionLinkBuilder.php  订阅内容（含按套餐筛线路）
-│   ├── PlanActivation.php           订单发货唯一实现
+│   ├── SubscriptionLinkBuilder.php  订阅内容（含按套餐筛线路、超限节点过滤）
+│   ├── SubscriptionFormats.php      Clash YAML / sing-box JSON
+│   ├── PlanActivation.php           订单发货唯一实现（含邀请返现）
 │   ├── NodeProvisioner.php          安装令牌的签发与兑换
 │   ├── NodeInstallScript.php        节点安装脚本（bash 模板）
-│   ├── NodeConfigBuilder.php        下发给节点的 Xray 配置
-│   └── NodeUserDirectory.php        节点该跑哪些账户 + revision
+│   ├── NodeConfigBuilder.php        下发给节点的 Xray 配置（按协议分支）
+│   ├── NodeUserDirectory.php        节点该跑哪些账户 + revision
+│   ├── RealityProbe.php             伪装目标探测（TLS 1.3 + 证书）
+│   ├── RealityDestChecker.php       什么时候探、探完怎么写回
+│   ├── NodeLatencyProbe.php         面板→节点 TCP 握手计时
+│   └── PanelUpdater.php             更新客户端：校验 / 备份 / 覆盖 / 迁移 / 回滚
 └── Support/
     ├── Installer.php             安装器核心（~840 行）
     ├── EnvFile.php               .env 写入与转义
     ├── Format.php                字节 / 金额 / 日期格式化
     ├── Branding.php              站点名 / 标语 / 图标 / 配色预设的唯一来源
-    └── SiteStats.php             对外指标唯一来源
+    ├── SiteStats.php             对外指标唯一来源
+    ├── MailSettings.php          SMTP 配置（存 settings 表，密码加密）
+    ├── EmailVerification.php     验证邮件的发送与签名链接
+    ├── NodeProtocol.php          三种协议的键 / 标签 / URI scheme
+    ├── QuotaPeriod.php           套餐配额按周期恢复
+    └── CountryNames.php          国家码 → 中文名
 
 resources/
-├── css/app.css                   设计令牌 + 组件类
+├── css/app.css                   设计令牌 + 组件类（含配色预设的 CSS 变量）
 ├── js/
 │   ├── app.js                    Inertia 入口
 │   ├── Components/               BrandMark / FlashToast / MeterBar
-│   ├── Layouts/                  SiteLayout（营销页）/ AppLayout（登录后）
-│   └── Pages/                    每个 Inertia 页面
+│   ├── Layouts/                  SiteLayout（营销页）/ AppLayout（登录后，含 FlashToast）
+│   └── Pages/
+│       ├── Home / Dashboard / Plans / Plans/Checkout
+│       ├── Tickets/              Index（列表 + 提交）/ Show（对话 + 追问）
+│       ├── Auth/                 Login / Register / ForgotPassword / ResetPassword
+│       └── Admin/                Dashboard / Users / Nodes / Plans / Orders /
+│                                 Announcements / Tickets / Settings / Updates
 └── views/
-    ├── app.blade.php             Inertia 外壳
-    └── installer.php             安装向导（独立，不用 Blade 继承）
+    ├── app.blade.php             Inertia 外壳（favicon / theme-color / 配色变量）
+    ├── installer.php             安装向导（独立，不用 Blade 继承）
+    └── mail/                     5 套纯 HTML 邮件模板（表格布局）
 
 routes/
 ├── web.php                       全部业务路由（含限流中间件）
 ├── api.php                       3 条：节点注册 / 账户下发 / 流量上报
 ├── install.php                   2 条，挂在 install.guard 下
-└── console.php
+└── console.php                   4 条调度：提醒 / 告警 / 延迟 / 备份（见 §10.13）
 
 tests/
 ├── TestCase.php                  在 setUp 里写测试用安装锁（见 §11.2）
-├── Unit/                         Format / EnvFile（纯逻辑，不启框架）
-└── Feature/                      业务、安装器、上报、后台、限流、轮换，见 §11.1
+├── Unit/                         Format / EnvFile / NodeConfigBuilder / RealityProbe /
+│                                 NodeLatencyProbe（纯逻辑，不启框架）
+└── Feature/                      36 个类 / 379 个用例，见 §11.1
 
 deploy/                           nginx.conf / rewrite.conf 示例
 install.sh                        宝塔上的一次性准备脚本
@@ -240,7 +284,10 @@ start.ps1                         Windows 本地一键启动
 VERSION                           版本号唯一来源，发版时由 tag 写入（见 §10.6）
 updates-site/                     独立更新站：publish.php + 由 CI 生成的产物（见 §10.7）
 .github/workflows/release.yml     tag → 测试 → 打包 → Pages → Release
+.github/workflows/ci.yml          推 main → 测试 + 构建 + 产物完整性（见 §12.4）
 config/inertia.php                页面目录的真实大小写（见 §13.3）
+config/brand.php                  4 套配色预设
+config/panel.php                  版本 / 更新 / 节点默认值 / 提醒阈值 / 备份
 ```
 
 ---
@@ -418,13 +465,18 @@ $rows = Subscription::query()->where('paid_at', '>=', $today->copy()->setTimezon
 | POST | `/orders/{subscription}/pay` | `plans.pay` | `auth`,`active` |
 | POST | `/subscription/rotate` | `subscription.rotate` | `auth`,`active` |
 | GET | `/admin` | `admin.dashboard` | `auth`,`active`,`admin` |
-| … | `/admin/{users,nodes,plans,orders,announcements}` | `admin.*` | `auth`,`active`,`admin` |
+| … | `/admin/{users,nodes,plans,announcements}` | `admin.*` | `auth`,`active`,`admin`（标准 CRUD，见 `routes/web.php`） |
+| GET | `/admin/orders` | `admin.orders.index` | `auth`,`active`,`admin` |
+| PUT | `/admin/orders/{order}` | `admin.orders.update` | `auth`,`active`,`admin`（改状态；已退款的拒绝） |
+| POST | `/admin/orders/{order}/refund` | `admin.orders.refund` | `auth`,`active`,`admin`（退款到余额，见 §10.12） |
 | POST | `/admin/nodes/quick` | `admin.nodes.quick` | `auth`,`active`,`admin`（一键安装，无需参数） |
 | POST | `/admin/nodes/provision` | `admin.nodes.provision` | `auth`,`active`,`admin`（高级选项，带参数） |
 | POST | `/admin/nodes/{node}/rotate` | `admin.nodes.rotate` | `auth`,`active`,`admin` |
 | POST | `/admin/nodes/{node}/reality` | `admin.nodes.reality.rotate` | `auth`,`active`,`admin`（轮换 REALITY 密钥，客户端需重新导入） |
 | POST | `/admin/nodes/{node}/reality/check` | `admin.nodes.reality.check` | `auth`,`active`,`admin`（立即探测伪装目标） |
-| POST | `/admin/tickets/{ticket}/messages` | `admin.tickets.reply` | `auth`,`active`,`admin` |
+| GET | `/admin/tickets` | `admin.tickets.index` | `auth`,`active`,`admin`（`?status=open\|closed`） |
+| GET | `/admin/tickets/{ticket}` | `admin.tickets.show` | `auth`,`active`,`admin` |
+| POST | `/admin/tickets/{ticket}/messages` | `admin.tickets.reply` | `auth`,`active`,`admin`（回复后给用户发邮件） |
 | PUT | `/admin/tickets/{ticket}` | `admin.tickets.update` | `auth`,`active`,`admin`（关闭 / 重开） |
 | GET | `/admin/updates` | `admin.updates.index` | `auth`,`active`,`admin` |
 | POST | `/admin/updates/check` | `admin.updates.check` | `auth`,`active`,`admin` |
@@ -1427,7 +1479,11 @@ URL 里另带 `sha1(email)`，改邮箱就让旧链接作废。点开即验证�
 
 限流：建单 10 次/分、回复 20 次/分（按 IP），挡住刷屏式骚扰。
 
-**没有做的事**：附件、站内通知/邮件提醒、客服分配、未读标记。
+**客服回复会发邮件**（`App\Mail\TicketReply`）：只在配了 SMTP 时发，且包在
+`try/catch` 里——邮件发不出去不能弄丢已经保存的回复。用户追问**不**发信：
+那会变成"给自己发通知"，价值为负。
+
+**没有做的事**：附件、客服分配、未读标记；用户追问不通知客服。
 
 ### 10.12 退款与邀请返现
 
@@ -1690,6 +1746,17 @@ $env:DB_DATABASE='aero57f'; $env:DB_USERNAME='sspanel'; $env:DB_PASSWORD='sspane
   `InstallerHardeningTest` 里删 `migrations` 的那个用例就是按这个套路先快照、`finally` 里还原。
   这个坑只在 MySQL 上出现，SQLite 的 DDL 是事务性的，本地全绿也说明不了问题。
 - 时间相关的用例用 `$this->travelTo()` 固定时刻，不要依赖真实时钟。
+- **测试绝不能产生真实的破坏性副作用**。这条是血换来的：`PanelUpdateSafetyTest` 里
+  有一条用例只断言"报错文案里没有某句话"，于是 `apply()` 没在拒绝处停下，一路跑到
+  覆盖阶段，把测试 zip 里的 `artisan`（只有一行 `<?php`）和空 `app/Console/Kernel.php`
+  写进了工作区，还被提交带了上去。
+
+  两条硬规矩：
+  1. 任何会写工作区的用例，必须让被测代码在**校验阶段**就失败（用错误的 sha256、
+     暂存目录外的路径等），并断言"没有产生备份 / 没有写文件"。
+  2. 生产代码里对这类操作加兜底：`PanelUpdater::apply()` 在覆盖前会
+     `if (app()->runningUnitTests()) throw …`。宁可让那条用例变红，也不能让它把仓库写成
+     发布包的内容。
 
 ---
 
@@ -1789,6 +1856,43 @@ SESSION_DRIVER CACHE_STORE QUEUE_CONNECTION
 其余键从 `.env.example` 原样保留。`EnvFile::render()` 只覆盖它认识的键，
 并会补齐模板里没有的键。
 
+### 12.3 命令速查
+
+`php artisan list panel` 能列全。八个命令，四个需要 cron（见 §10.13）：
+
+| 命令 | 做什么 | `--dry-run` | 需要 cron |
+| --- | --- | --- | --- |
+| `panel:package` | 打发布包（`--with-vendor` 只装生产依赖） | — | 否（发版时用） |
+| `panel:lock-installer` / `panel:unlock-installer` | 关掉 / 恢复 `/install` | — | 否 |
+| `panel:check-reality` | 探 REALITY 伪装目标（会写库，无 `--dry-run`） | — | **否**（搭在节点心跳上） |
+| `panel:check-latency` | 测面板→节点 TCP 延迟 | 有 | 是（每 5 分钟） |
+| `panel:notify-expiring` | 到期 / 流量提醒 | 有 | 是（每天 09:00） |
+| `panel:alert-offline` | 掉线汇总告警 | 有 | 是（每 15 分钟） |
+| `panel:backup` | 导出数据库 `.sql.gz` | 有 | 是（每天 03:00） |
+
+四个 `--dry-run` 的共同约定：**只统计、不写库、不发信**。上生产前先干跑一遍，
+把阈值调对了再开。
+
+### 12.4 主分支 CI
+
+`.github/workflows/ci.yml`，推 `main` 触发（tag 走 `release.yml`，见 §10.7）：
+
+```
+git clone（不是 actions/checkout，仓库是 SHA-256 对象格式）
+  → PHP 8.4 + Node 22
+  → composer install → cp .env.example .env → key:generate
+  → npm ci && npm run build
+  → php artisan test --compact
+  → 检查 public/build 完整性
+```
+
+**最后一步踩过一次坑**：第一版写的是"构建完 `git status public/build` 有没有变化"，
+想挡住"改了 `.vue` 忘了 rebuild"。结果第一次跑就红了——Windows 和 Linux 上 Vite
+的产物哈希不一样（模块 id 里带路径分隔符），逐字节比较在跨平台仓库里**必然误报**。
+
+现在检查的是真正会炸的事故：**清单引用的文件是否存在**。清单指向不存在的文件会让
+每个页面 500，而且这个判断不依赖平台。
+
 ---
 
 ## 13. 开发约定与真实踩过的坑
@@ -1854,6 +1958,12 @@ vendor/bin/pint --format agent
 | deploy 报 `No artifacts named "github-pages" were found` | 在同一个 job 里先上传 Pages artifact 再部署，artifact 还没对 deployment API 可见 | artifact 在 build 上传、deploy 独立 job 部署，见 §10.7 |
 | 更新站历史每次只剩最新一版 | `_site` 里没带 `releases.json`，构建前那一步 `curl` 拿到 404，于是从空数组开始 | 组装 `_site` 时一起带上 `releases.json`，见 §10.7 |
 | 改了 workflow 重跑，行为却没变 | `gh run rerun` 用的是**原始 commit 里的**工作流文件 | 必须产生新 run（新 commit + 重新打 tag） |
+| CI 第一次跑就红在 `public/build` 检查上 | 检查写的是"构建后 `git status` 有没有变化"，而 Windows 与 Linux 的 Vite 产物哈希不同（模块 id 带路径分隔符），逐字节比较在跨平台仓库里**必然误报** | 改成检查"清单引用的文件是否存在"，见 §12.4 |
+| 一条测试把仓库里的 `artisan` 写成了 `<?php` | 那条用例只断言"报错里没有某句话"，`apply()` 没在拒绝处停下，一路跑到覆盖阶段，把测试 zip 的内容盖进了工作区 | 用例必须在校验阶段就失败（用错误的 sha256 兜住）；`apply()` 里加了"测试环境拒绝执行真实覆盖"的兜底，见 §11.4 |
+| 断言"最后一条工单回复"拿到的是第一条 | `Ticket::messages()` 关系自带 `orderBy('id')`，再叠 `latest('id')` 就是两条互相矛盾的排序，先写的生效 | 直接查表 `TicketMessage::where(...)->orderByDesc('id')->first()` |
+| `Mail::fake()` 之后 `assertSent` 断言不到测试邮件 | `SettingController::testMail()` 用的是 `Mail::raw()`，而 `MailFake::raw()` 是**记录不了任何东西的空实现** | 换成内存 transport（`Mail::extend('smtp', …)` + `ArrayTransport`）断言真实收件人，见 `MailSettingsTest` |
+| 节点轮询的测试会真的去连外网 | 伪装目标探测挂在心跳上、用 `defer()` 在响应后执行，而测试框架会跑 terminate | `defer()` 外层加 `app()->runningUnitTests()` 判断，见 §10.9 |
+| 备份的跳过名单在 MySQL 上不生效 | `Schema::getTableListing()` 默认返回 `db.users` 这种带库名的形式，跟 `cache` / `sessions` 比不相等 | 传 `(null, false)` 只要裸表名，见 §10.17 |
 
 ### 13.4 不要做的事
 

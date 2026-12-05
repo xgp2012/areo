@@ -1004,39 +1004,49 @@ app/
 │                             UnlockInstaller（panel:lock-installer / panel:unlock-installer）
 ├── Http/
 │   ├── Controllers/
-│   │   ├── Auth/            LoginController, RegisterController
-│   │   ├── Admin/           Dashboard, User, Node, Plan, Order, Announcement, Update
+│   │   ├── Auth/            LoginController, RegisterController, PasswordResetController
+│   │   ├── Admin/           Dashboard, User, Node, Plan, Order, Announcement, Ticket,
+│   │   │                    Setting, Update
 │   │   ├── Api/             TrafficReport（流量上报）, NodeUserList（账户下发）,
 │   │   │                    NodeRegistration（兑换安装令牌）
 │   │   ├── HomeController
 │   │   ├── DashboardController
+│   │   ├── TicketController             用户端工单
+│   │   ├── EmailVerificationController  验证链接落点 + 重发
 │   │   ├── InstallController            网页安装程序（独立于 Inertia）
 │   │   ├── PlanController               套餐列表 / 下单 / 支付
-│   │   ├── SubscriptionController       订阅链接输出
+│   │   ├── SubscriptionController       订阅链接输出（base64 / clash / singbox）
 │   │   ├── SubscriptionTokenController  重置订阅令牌
 │   │   └── NodeInstallController        节点安装脚本出口（令牌即凭据）
-│   └── Middleware/         HandleInertiaRequests, EnsureUserIsAdmin, EnsureUserIsActive,
-│                           RedirectToInstaller, EnsurePanelIsNotInstalled
+│   ├── Middleware/         HandleInertiaRequests, EnsureUserIsAdmin, EnsureUserIsActive,
+│   │                       RedirectToInstaller, EnsurePanelIsNotInstalled
+│   └── Mail/               注册验证 / 密码找回 / 到期提醒 / 掉线告警 / 工单回复
 ├── Models/                 User, Node, Plan, Subscription, TrafficLog, Announcement,
-│                           Ticket, TicketMessage, Setting, NodeProvisionToken
-├── Services/               SubscriptionLinkBuilder, PlanActivation, NodeProvisioner,
-│                           NodeInstallScript, NodeConfigBuilder, NodeUserDirectory,
-│                           PanelUpdater
+│                           Ticket, TicketMessage, Setting, NodeProvisionToken,
+│                           TrafficReportReceipt
+├── Services/               SubscriptionLinkBuilder, SubscriptionFormats, PlanActivation,
+│                           NodeProvisioner, NodeInstallScript, NodeConfigBuilder,
+│                           NodeUserDirectory, RealityProbe, RealityDestChecker,
+│                           NodeLatencyProbe, PanelUpdater
 └── Support/                Format（字节/金额/百分比/时间）, Installer, EnvFile,
-                            SiteStats（对外数字的唯一来源）, CountryNames
+                            SiteStats（对外数字的唯一来源）, Branding, MailSettings,
+                            EmailVerification, NodeProtocol, QuotaPeriod, CountryNames
 
 resources/
 ├── views/installer.php     安装页（纯 PHP 模板，不依赖 Blade 缓存与 Vite）
+├── views/mail/             5 套纯 HTML 邮件模板
 └── js/
     ├── Layouts/            SiteLayout（官网）, AppLayout（控制台 + 后台侧栏）
     ├── Components/         BrandMark, FlashToast, MeterBar
     └── Pages/
         ├── Home.vue        首页：航班牌、套餐、网络、日志、FAQ
-        ├── Auth/           Login, Register
+        ├── Auth/           Login, Register, ForgotPassword, ResetPassword
         ├── Dashboard.vue   用户控制台
         ├── Plans.vue       套餐对比
         ├── Plans/Checkout.vue  下单与支付
-        └── Admin/          Dashboard + Users/Nodes/Plans/Orders/Announcements/Settings/Updates
+        ├── Tickets/        Index（列表 + 提交）, Show（对话 + 追问）
+        └── Admin/          Dashboard + Users/Nodes/Plans/Orders/Announcements/
+                            Tickets/Settings/Updates
 ```
 
 ---
