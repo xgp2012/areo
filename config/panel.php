@@ -1,0 +1,149 @@
+<?php
+
+return [
+
+    /*
+    |--------------------------------------------------------------------------
+    | Installer Paths
+    |--------------------------------------------------------------------------
+    |
+    | The web installer writes an APP_KEY-bearing .env, a one-shot form token
+    | and an install lock. They are configurable so tests can run the wizard
+    | against a throwaway directory instead of the real project root.
+    |
+    */
+
+    'env_path' => base_path('.env'),
+
+    'install_lock' => storage_path('app/install.lock'),
+
+    'install_token' => storage_path('app/installer.token'),
+
+    /*
+    |--------------------------------------------------------------------------
+    | Release Packaging
+    |--------------------------------------------------------------------------
+    |
+    | Settings used by `php artisan panel:package`, which produces a zip that
+    | can be uploaded to a server without Composer, Node.js or a terminal.
+    |
+    */
+
+    'release' => [
+        'directory' => base_path('release'),
+
+        'exclude' => [
+            '.git',
+            '.github',
+            '.idea',
+            '.vscode',
+            '.claude',
+            '.env.backup',
+            '.phpunit.result.cache',
+            '.phpunit.cache',
+            'node_modules',
+            'release',
+            '.env',
+            // The developer's local SQLite database: demo accounts, hashed
+            // passwords and session payloads have no business on a server.
+            'database/database.sqlite',
+            /*
+             * Development-only files. None of them is read at runtime, and
+             * several are actively harmful on a server: .mcp.json and boost.json
+             * configure local agent tooling, AGENTS.md/CLAUDE.md and docs/ are
+             * developer instructions, deploy/ and start.ps1 are local scripts,
+             * and phpunit.xml describes a test environment that does not exist
+             * there. install.sh is deliberately NOT excluded: README documents
+             * it as the CLI install path.
+             */
+            '.mcp.json',
+            'boost.json',
+            'AGENTS.md',
+            'CLAUDE.md',
+            'docs',
+            'deploy',
+            'updates-site',
+            'start.ps1',
+            'phpunit.xml',
+            'storage/logs',
+            'storage/framework/cache/data',
+            'storage/framework/sessions',
+            'storage/framework/views',
+            'storage/inertia-devtools',
+            'storage/framework/testing',
+            'storage/app/install.lock',
+            'storage/app/installer.token',
+            'bootstrap/cache/config.php',
+            'bootstrap/cache/routes-v7.php',
+            'bootstrap/cache/events.php',
+            'bootstrap/cache/services.php',
+            'bootstrap/cache/packages.php',
+        ],
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Node Provisioning
+    |--------------------------------------------------------------------------
+    |
+    | Where the one-line installer fetches Xray from. GitHub is frequently
+    | unreachable from mainland-China servers, so both steps can be pointed at
+    | a mirror without editing the installer script itself. Leave the defaults
+    | for the official sources.
+    |
+    | `install_script` is the URL of XTLS's install-release.sh, fetched and
+    | piped into bash. `download_base` is the release download directory the
+    | fallback path appends `/<tag>/Xray-linux-<arch>.zip` to.
+    |
+    */
+
+    'node' => [
+        'install_script' => env('PANEL_XRAY_INSTALL_SCRIPT', 'https://github.com/XTLS/Xray-install/raw/main/install-release.sh'),
+
+        'download_base' => env('PANEL_XRAY_DOWNLOAD_BASE', 'https://github.com/XTLS/Xray-core/releases/download'),
+
+        'release_api' => env('PANEL_XRAY_RELEASE_API', 'https://api.github.com/repos/XTLS/Xray-core/releases/latest'),
+
+        /*
+         * Defaults for the one-click install button. The operator should not
+         * have to answer a form to add a line: the panel picks the next free
+         * port, the default cipher and a placeholder name, and the node fills
+         * in its own address. Everything stays editable afterwards.
+         */
+        'default_group' => env('PANEL_NODE_GROUP', '默认'),
+
+        'default_method' => env('PANEL_NODE_METHOD', 'aes-256-gcm'),
+
+        'port_base' => (int) env('PANEL_NODE_PORT_BASE', 8388),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Version & Updates
+    |--------------------------------------------------------------------------
+    |
+    | `version` is the running release. It is read from the VERSION file at the
+    | repository root so the release workflow only has to write one line from
+    | the git tag — the packaged build then reports the same version the update
+    | site publishes, with no chance of the two drifting apart.
+    |
+    | PANEL_VERSION still wins when set, for an operator who needs to override
+    | it without touching files.
+    |
+    */
+
+    'version' => env('PANEL_VERSION', trim((string) @file_get_contents(base_path('VERSION'))) ?: '1.0.0'),
+
+    'update' => [
+        // Empty means "not configured": the update page then only reports the
+        // running version and never phones home. The admin screen can set this
+        // at runtime (stored in `settings`), which is the normal path.
+        'manifest_url' => env('PANEL_UPDATE_MANIFEST', ''),
+
+        'timeout' => (int) env('PANEL_UPDATE_TIMEOUT', 8),
+
+        // Where downloads are staged before they are applied.
+        'staging' => storage_path('app/updates'),
+    ],
+
+];

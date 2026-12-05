@@ -1,0 +1,121 @@
+<?php
+
+namespace App\Services;
+
+use App\Models\Node;
+use App\Models\User;
+use Illuminate\Support\Facades\DB;
+
+/**
+ * Everything a node needs to run: the account list, the Xray config it should
+ * be running, and a revision the agent compares to decide whether a reload is
+ * needed.
+ *
+ * Only accounts that can actually connect are handed out. Provisioning a
+ * suspended or exhausted account would put it on the wire where the panel can
+ * no longer stop it.
+ */
+final class NodeUserDirectory
+{
+    /** Keeps the `whereIn` below a sane number of bound parameters. */
+    private const CHUNK = 500;
+
+    public function __construct(private readonly NodeConfigBuilder $configBuilder) {}
+
+    /**
+     * @return array{
+     *     revision:string,
+     *     accounts:int,
+     *     xray_api:string,
+     *     users:list<array{uuid:string,email:string}>,
+     *     xray_config:array<string, mixed>
+     * }
+     */
+    public function payload(Node $node): array
+    {
+        $users = $this->eligibleUsers($node);
+        $config = $this->configBuilder->build($node, $users);
+
+        /*
+         * The revision covers the whole config, not just the account list, so
+         * changing a node's port or cipher also triggers a reload on the node.
+         */
+        $revision = sha1(json_encode($config, JSON_THROW_ON_ERROR));
+
+        return [
+            'revision' => $revision,
+            'accounts' => count($users),
+            'xray_api' => $this->configBuilder->apiAddress(),
+            // Kept for operators: "why is this account not on the node?" is
+            // answered here without decoding the config.
+            'users' => array_map(static fn (array $user): array => [
+                'uuid' => $user['uuid'],
+                'email' => $user['email'],
+            ], $users),
+            'xray_config' => $config,
+        ];
+    }
+
+    /**
+     * @return list<array{uuid:string,secret:string,email:string}>
+     */
+    private function eligibleUsers(Node $node): array
+    {
+        $planIds = $node->plans()->pluck('plans.id')->all();
+
+        $users = User::query()
+            ->where('is_active', true)
+            ->whereNotNull('expired_at')
+            ->where('expired_at', '>', now())
+            ->whereColumn('traffic_used', '<', 'traffic_limit')
+            ->get(['id', 'uuid', 'secret', 'email']);
+
+        if ($planIds !== []) {
+            $planOf = $this->activePlanIds($users->pluck('id')->all());
+
+            $users = $users->filter(
+                fn (User $user) => in_array($planOf[$user->id] ?? null, $planIds, true),
+            );
+        }
+
+        // Sorted so the revision only changes when the set does, not when the
+        // database happens to return rows in a different order.
+        return $users
+            ->sortBy('uuid')
+            ->values()
+            ->map(fn (User $user): array => [
+                'uuid' => (string) $user->uuid,
+                'secret' => (string) $user->secret,
+                'email' => (string) $user->email,
+            ])
+            ->all();
+    }
+
+    /**
+     * Latest still-valid paid order per account, as `user id => plan id`.
+     *
+     * @param  list<int>  $userIds
+     * @return array<int, int|null>
+     */
+    private function activePlanIds(array $userIds): array
+    {
+        $map = [];
+
+        foreach (array_chunk($userIds, self::CHUNK) as $chunk) {
+            $rows = DB::table('subscriptions')
+                ->select('user_id', 'plan_id')
+                ->whereIn('user_id', $chunk)
+                ->where('status', 'paid')
+                ->where(fn ($query) => $query->whereNull('expires_at')->orWhere('expires_at', '>', now()))
+                ->orderByDesc('id')
+                ->get();
+
+            foreach ($rows as $row) {
+                // Ordered newest first, so the first row seen is the current one.
+                $map[$row->user_id] ??= $row->plan_id;
+            }
+        }
+
+        return $map;
+    }
+}

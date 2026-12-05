@@ -1,0 +1,11 @@
+# 这个目录里的发布产物由 GitHub Actions 生成，不入库。
+# 只保留工具脚本、README 和空的 releases/ 目录。
+
+/releases/*.zip
+!/releases/.gitkeep
+
+/api/latest.json
+/index.html
+/site.json
+/releases.json
+/RELEASE_NOTES.md

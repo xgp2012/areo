@@ -1,0 +1,48 @@
+server {
+    listen 80;
+    listen 443 ssl http2;
+    server_name your-domain.com;
+
+    # 宝塔会自己写入证书路径，这里只是示意
+    # ssl_certificate     /www/server/panel/vhost/cert/your-domain.com/fullchain.pem;
+    # ssl_certificate_key /www/server/panel/vhost/cert/your-domain.com/privkey.pem;
+
+    # 站点根目录必须指向 public，不能是项目根目录
+    root /www/wwwroot/sspanel/public;
+    index index.php index.html;
+
+    client_max_body_size 20m;
+
+    # 只允许访问 public 下的真实文件
+    location / {
+        try_files $uri $uri/ /index.php?$query_string;
+    }
+
+    location = /favicon.ico { access_log off; log_not_found off; }
+    location = /robots.txt  { access_log off; log_not_found off; }
+
+    # 静态资源长缓存（文件名带 hash，可放心）
+    location ~* ^/build/ {
+        expires 1y;
+        add_header Cache-Control "public, immutable";
+        access_log off;
+    }
+
+    location ~ \.php$ {
+        try_files $uri =404;
+        fastcgi_pass unix:/tmp/php-cgi-83.sock;
+        fastcgi_index index.php;
+        include fastcgi.conf;
+        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+        fastcgi_read_timeout 120;
+    }
+
+    # 禁止访问隐藏文件与源码目录
+    location ~ /\.(?!well-known).* {
+        deny all;
+    }
+
+    location ~* \.(env|log|md|json|lock|sql|sh|yml|yaml)$ {
+        deny all;
+    }
+}

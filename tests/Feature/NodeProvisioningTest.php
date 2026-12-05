@@ -1,0 +1,646 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\Node;
+use App\Models\NodeProvisionToken;
+use App\Models\Plan;
+use App\Models\Subscription;
+use App\Models\User;
+use App\Services\NodeProvisioner;
+use App\Support\CountryNames;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Str;
+use Tests\TestCase;
+
+/**
+ * The "install a node from the admin screen" path: mint a command, fetch the
+ * script, redeem the token, then keep the account list in step.
+ */
+class NodeProvisioningTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private function admin(): User
+    {
+        return User::factory()->create(['is_admin' => true, 'is_active' => true]);
+    }
+
+    private function member(array $attributes = []): User
+    {
+        return User::factory()->create(array_merge([
+            'is_active' => true,
+            'traffic_limit' => 100 * 1024 ** 3,
+            'traffic_used' => 0,
+            'expired_at' => now()->addDays(10),
+        ], $attributes));
+    }
+
+    private function node(array $attributes = []): Node
+    {
+        return Node::create(array_merge([
+            'name' => 'Tokyo',
+            'group' => '亚太',
+            'country_code' => 'JP',
+            'host' => 'jp.example.com',
+            'port' => 8388,
+            'password' => 'node-secret',
+            'is_active' => true,
+        ], $attributes));
+    }
+
+    /** @param  array<string, mixed>  $overrides */
+    private function issue(array $overrides = []): NodeProvisionToken
+    {
+        return app(NodeProvisioner::class)->issue(array_merge([
+            'name' => '香港 · 02',
+            'group' => '亚太',
+            'country_code' => 'HK',
+            'port' => 8388,
+            'method' => 'aes-256-gcm',
+        ], $overrides));
+    }
+
+    private function memberOnPlan(Plan $plan): User
+    {
+        $user = $this->member();
+
+        Subscription::create([
+            'order_no' => 'AP'.Str::upper(Str::random(10)),
+            'user_id' => $user->id,
+            'plan_id' => $plan->id,
+            'plan_name' => $plan->name,
+            'amount' => 0,
+            'traffic_gb' => 100,
+            'duration_days' => 30,
+            'status' => 'paid',
+            'paid_at' => now(),
+            'starts_at' => now(),
+            'expires_at' => now()->addDays(30),
+        ]);
+
+        return $user;
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Minting the command */
+    /* ------------------------------------------------------------------ */
+
+    public function test_admin_gets_a_ready_to_paste_install_command(): void
+    {
+        $admin = $this->admin();
+
+        $this->actingAs($admin)
+            ->post(route('admin.nodes.provision'), [
+                'name' => '香港 · 02',
+                'group' => '亚太',
+                'country_code' => 'hk',
+                'port' => 8388,
+                'method' => 'aes-256-gcm',
+            ])
+            ->assertRedirect()
+            ->assertSessionHas('install_command');
+
+        // Nothing is created up front: the node only exists once a server
+        // redeems the token and reports its own address.
+        $this->assertSame(0, Node::count());
+
+        $token = NodeProvisionToken::sole();
+        $this->assertSame('HK', $token->country_code);
+        $this->assertSame(8388, $token->port);
+        $this->assertNull($token->used_at);
+        $this->assertTrue($token->expires_at->isFuture());
+
+        $command = session('install_command');
+        $this->assertStringContainsString(route('nodes.install', ['token' => $token->token]), $command);
+        $this->assertStringStartsWith('curl -fsSL ', $command);
+    }
+
+    public function test_the_command_points_at_the_domain_the_admin_is_browsing(): void
+    {
+        $this->actingAs($this->admin())
+            ->post('http://panel.example.com/admin/nodes/provision', [
+                'name' => 'N', 'group' => 'G', 'country_code' => 'JP', 'port' => 8388, 'method' => 'aes-256-gcm',
+            ])
+            ->assertRedirect();
+
+        /*
+         * Not APP_URL: a panel deployed on a domain whose .env still says
+         * http://127.0.0.1 would otherwise hand out a command the node can
+         * never fetch, and the token would burn on the first attempt.
+         */
+        $this->assertStringStartsWith(
+            'curl -fsSL http://panel.example.com/nodes/install/',
+            (string) session('install_command'),
+        );
+    }
+
+    public function test_the_served_script_refuses_a_plain_http_panel_before_registering(): void
+    {
+        $token = $this->issue();
+
+        $script = $this->get(route('nodes.install', ['token' => $token->token]))->getContent();
+
+        $guard = strpos($script, 'ALLOW_INSECURE');
+        $register = strpos($script, '/api/nodes/register');
+
+        $this->assertNotFalse($guard, 'the HTTPS guard must exist');
+        $this->assertNotFalse($register);
+        $this->assertLessThan(
+            $register,
+            $guard,
+            'the HTTPS guard must run before the token is sent anywhere',
+        );
+    }
+
+    public function test_the_script_uses_the_configured_kernel_mirror(): void
+    {
+        config([
+            'panel.node.install_script' => 'https://mirror.example.com/xray-install.sh',
+            'panel.node.download_base' => 'https://mirror.example.com/Xray-core',
+        ]);
+
+        $token = $this->issue();
+        $script = $this->get(route('nodes.install', ['token' => $token->token]))->getContent();
+
+        $this->assertStringContainsString('https://mirror.example.com/xray-install.sh', $script);
+        $this->assertStringContainsString('https://mirror.example.com/Xray-core', $script);
+        $this->assertStringNotContainsString('https://github.com/XTLS/Xray-install', $script);
+    }
+
+    public function test_a_non_admin_cannot_mint_an_install_command(): void
+    {
+        $this->actingAs($this->member())
+            ->post(route('admin.nodes.provision'), [
+                'name' => 'N', 'group' => 'G', 'country_code' => 'JP', 'port' => 8388, 'method' => 'aes-256-gcm',
+            ])
+            ->assertForbidden();
+
+        $this->assertSame(0, NodeProvisionToken::count());
+    }
+
+    public function test_provision_rejects_a_bad_port(): void
+    {
+        $this->actingAs($this->admin())
+            ->post(route('admin.nodes.provision'), [
+                'name' => 'N', 'group' => 'G', 'country_code' => 'JP', 'port' => 70000, 'method' => 'aes-256-gcm',
+            ])
+            ->assertSessionHasErrors('port');
+
+        $this->assertSame(0, NodeProvisionToken::count());
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Serving the script */
+    /* ------------------------------------------------------------------ */
+
+    public function test_install_script_embeds_the_token_and_the_register_url(): void
+    {
+        $token = $this->issue();
+
+        $response = $this->get(route('nodes.install', ['token' => $token->token]));
+
+        $response->assertOk();
+        $this->assertStringContainsString('text/plain', (string) $response->headers->get('Content-Type'));
+
+        $script = $response->getContent();
+
+        $this->assertStringContainsString($token->token, $script);
+        $this->assertStringContainsString('/api/nodes/register', $script);
+        $this->assertStringContainsString("NODE_PORT='8388'", $script);
+        $this->assertStringContainsString("NODE_METHOD='aes-256-gcm'", $script);
+        $this->assertStringContainsString('aero-node-agent.sh', $script);
+    }
+
+    public function test_install_script_is_gone_for_an_unknown_token(): void
+    {
+        $this->get(route('nodes.install', ['token' => 'nope']))->assertNotFound();
+    }
+
+    public function test_install_script_is_gone_once_the_token_expires(): void
+    {
+        $token = $this->issue();
+        $token->forceFill(['expires_at' => now()->subMinute()])->save();
+
+        $this->get(route('nodes.install', ['token' => $token->token]))->assertNotFound();
+    }
+
+    public function test_install_script_is_gone_once_the_token_is_spent(): void
+    {
+        $token = $this->issue();
+
+        $this->postJson(route('api.nodes.register'), ['token' => $token->token])->assertCreated();
+
+        $this->get(route('nodes.install', ['token' => $token->token]))->assertNotFound();
+    }
+
+    public function test_a_node_name_cannot_break_out_of_the_served_script(): void
+    {
+        $token = $this->issue(['name' => "evil'; rm -rf / #"]);
+
+        $script = $this->get(route('nodes.install', ['token' => $token->token]))->getContent();
+
+        /*
+         * The name is operator input that ends up inside single quotes in a
+         * script piped straight into bash, so any quote in it is stripped
+         * rather than escaped. The payload may stay as text — it just has to
+         * stay inside the quotes.
+         */
+        $this->assertStringContainsString("NODE_NAME='evil; rm -rf / #'", $script);
+        $this->assertStringNotContainsString("evil'", $script);
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Redeeming the token */
+    /* ------------------------------------------------------------------ */
+
+    public function test_registering_creates_the_node_and_returns_its_keys(): void
+    {
+        $token = $this->issue();
+
+        $response = $this->postJson(route('api.nodes.register'), ['token' => $token->token])
+            ->assertCreated()
+            ->assertJsonPath('node.name', '香港 · 02')
+            ->assertJsonPath('node.port', 8388)
+            ->assertJsonPath('node.method', 'aes-256-gcm');
+
+        $node = Node::sole();
+
+        // The address is the caller's, not something an operator typed.
+        $this->assertSame('127.0.0.1', $node->host);
+        $this->assertTrue($node->is_active);
+        $this->assertNotNull($node->last_seen_at);
+        $this->assertSame($node->password, $response->json('report_token'));
+        $this->assertStringContainsString('/api/nodes/'.$node->id.'/traffic', $response->json('report_url'));
+        $this->assertStringContainsString('/api/nodes/'.$node->id.'/users', $response->json('users_url'));
+
+        $this->assertNotNull($token->fresh()->used_at);
+        $this->assertSame($node->id, $token->fresh()->node_id);
+    }
+
+    public function test_register_accepts_a_reported_host_for_nat_servers(): void
+    {
+        $token = $this->issue();
+
+        $this->postJson(route('api.nodes.register'), [
+            'token' => $token->token,
+            'host' => 'hk2.example.com',
+        ])->assertCreated();
+
+        $this->assertSame('hk2.example.com', Node::sole()->host);
+    }
+
+    public function test_a_token_cannot_install_a_second_node(): void
+    {
+        $token = $this->issue();
+
+        $this->postJson(route('api.nodes.register'), ['token' => $token->token])->assertCreated();
+
+        $this->postJson(route('api.nodes.register'), ['token' => $token->token])->assertNotFound();
+
+        $this->assertSame(1, Node::count());
+    }
+
+    public function test_register_rejects_an_expired_token(): void
+    {
+        $token = $this->issue();
+        $token->forceFill(['expires_at' => now()->subMinute()])->save();
+
+        $this->postJson(route('api.nodes.register'), ['token' => $token->token])->assertNotFound();
+
+        $this->assertSame(0, Node::count());
+    }
+
+    public function test_register_validates_the_payload(): void
+    {
+        $this->postJson(route('api.nodes.register'), [])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('token');
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Account list */
+    /* ------------------------------------------------------------------ */
+
+    public function test_user_list_requires_the_node_key(): void
+    {
+        $node = $this->node();
+
+        $this->getJson(route('api.nodes.users', $node))->assertUnauthorized();
+        $this->getJson(route('api.nodes.users', $node), ['Authorization' => 'Bearer wrong'])->assertUnauthorized();
+        $this->getJson(route('api.nodes.users', $node), ['Authorization' => 'Bearer node-secret'])->assertOk();
+    }
+
+    public function test_user_list_is_refused_for_a_disabled_node(): void
+    {
+        $node = $this->node(['is_active' => false]);
+
+        $this->getJson(route('api.nodes.users', $node), ['Authorization' => 'Bearer node-secret'])
+            ->assertForbidden();
+    }
+
+    public function test_user_list_marks_the_node_alive(): void
+    {
+        $node = $this->node(['last_seen_at' => null]);
+
+        $this->assertFalse($node->isOnline());
+
+        $this->getJson(route('api.nodes.users', $node), ['Authorization' => 'Bearer node-secret'])->assertOk();
+
+        $this->assertTrue($node->fresh()->isOnline());
+    }
+
+    public function test_an_unchanged_directory_answers_304_and_still_counts_as_a_heartbeat(): void
+    {
+        $node = $this->node(['last_seen_at' => null]);
+        $this->member();
+
+        $first = $this->getJson(route('api.nodes.users', $node), ['Authorization' => 'Bearer node-secret'])
+            ->assertOk();
+
+        $etag = $first->headers->get('ETag');
+        $this->assertNotNull($etag);
+
+        $node->forceFill(['last_seen_at' => null])->save();
+
+        $second = $this->getJson(route('api.nodes.users', $node), [
+            'Authorization' => 'Bearer node-secret',
+            'If-None-Match' => $etag,
+        ]);
+
+        $second->assertStatus(304);
+        $this->assertSame('', $second->getContent());
+
+        // A node with nothing new to say is still alive.
+        $this->assertTrue($node->fresh()->isOnline());
+    }
+
+    public function test_the_etag_changes_when_the_directory_does(): void
+    {
+        $node = $this->node();
+        $this->member();
+
+        $etag = $this->getJson(route('api.nodes.users', $node), ['Authorization' => 'Bearer node-secret'])
+            ->headers->get('ETag');
+
+        $this->member();
+
+        $this->getJson(route('api.nodes.users', $node), [
+            'Authorization' => 'Bearer node-secret',
+            'If-None-Match' => $etag,
+        ])->assertOk();
+    }
+
+    public function test_the_nodes_screen_flags_an_address_clients_cannot_reach(): void
+    {
+        $this->node(['name' => 'Loopback', 'host' => '127.0.0.1', 'port' => 8388]);
+        $this->node(['name' => 'Public', 'host' => '203.0.113.9', 'port' => 8389]);
+
+        $this->actingAs($this->admin())
+            ->get(route('admin.nodes.index'))
+            ->assertOk()
+            ->assertInertia(fn ($page) => $page
+                ->where('nodes.0.host_is_private', true)
+                ->where('nodes.1.host_is_private', false));
+    }
+
+    public function test_user_list_carries_credentials_only_for_accounts_that_can_connect(): void
+    {
+        $node = $this->node();
+
+        $good = $this->member();
+        $expired = $this->member(['expired_at' => now()->subDay()]);
+        $exhausted = $this->member(['traffic_used' => 100 * 1024 ** 3]);
+        $suspended = $this->member(['is_active' => false]);
+
+        $response = $this->getJson(route('api.nodes.users', $node), ['Authorization' => 'Bearer node-secret'])
+            ->assertOk();
+
+        $uuids = collect($response->json('users'))->pluck('uuid')->all();
+
+        $this->assertSame(1, $response->json('accounts'));
+        $this->assertSame([$good->uuid], $uuids);
+        $this->assertNotContains($expired->uuid, $uuids);
+        $this->assertNotContains($exhausted->uuid, $uuids);
+        $this->assertNotContains($suspended->uuid, $uuids);
+
+        // The password a client authenticates with lives in the config, not in
+        // the plain account list.
+        $clients = collect($response->json('xray_config.inbounds'))
+            ->firstWhere('tag', 'ss-in')['settings']['clients'];
+
+        $this->assertSame([['password' => $good->secret, 'email' => $good->uuid]], $clients);
+    }
+
+    public function test_a_plan_scoped_node_only_serves_its_own_customers(): void
+    {
+        $node = $this->node();
+
+        $plan = Plan::create(['name' => '标准', 'slug' => 'standard', 'price' => 10, 'traffic_gb' => 100, 'duration_days' => 30]);
+        $other = Plan::create(['name' => '其他', 'slug' => 'other', 'price' => 10, 'traffic_gb' => 100, 'duration_days' => 30]);
+
+        $plan->nodes()->sync([$node->id]);
+
+        $mine = $this->memberOnPlan($plan);
+        $theirs = $this->memberOnPlan($other);
+        $planless = $this->member();
+
+        $response = $this->getJson(route('api.nodes.users', $node), ['Authorization' => 'Bearer node-secret'])
+            ->assertOk();
+
+        $uuids = collect($response->json('users'))->pluck('uuid')->all();
+
+        $this->assertSame([$mine->uuid], $uuids);
+        $this->assertNotContains($theirs->uuid, $uuids);
+        $this->assertNotContains($planless->uuid, $uuids);
+    }
+
+    public function test_the_revision_changes_when_the_account_set_changes(): void
+    {
+        $node = $this->node();
+        $first = $this->member();
+
+        $before = $this->getJson(route('api.nodes.users', $node), ['Authorization' => 'Bearer node-secret'])
+            ->assertOk()
+            ->json('revision');
+
+        // Same set again: the revision must be stable, or every poll would
+        // trigger a needless Xray restart.
+        $again = $this->getJson(route('api.nodes.users', $node), ['Authorization' => 'Bearer node-secret'])
+            ->json('revision');
+
+        $this->assertSame($before, $again);
+
+        $this->member();
+
+        $after = $this->getJson(route('api.nodes.users', $node), ['Authorization' => 'Bearer node-secret'])
+            ->json('revision');
+
+        $this->assertNotSame($before, $after);
+        $this->assertNotNull($first->fresh());
+    }
+
+    public function test_a_node_with_no_plan_serves_every_connectable_account(): void
+    {
+        $node = $this->node();
+        $one = $this->member();
+        $two = $this->member();
+
+        $uuids = collect(
+            $this->getJson(route('api.nodes.users', $node), ['Authorization' => 'Bearer node-secret'])
+                ->json('users')
+        )->pluck('uuid')->sort()->values()->all();
+
+        $this->assertSame(collect([$one->uuid, $two->uuid])->sort()->values()->all(), $uuids);
+    }
+
+    public function test_the_nodes_screen_reports_liveness(): void
+    {
+        $this->node(['last_seen_at' => now()]);
+
+        $this->actingAs($this->admin())
+            ->get(route('admin.nodes.index'))
+            ->assertOk()
+            ->assertInertia(fn ($page) => $page
+                ->component('Admin/Nodes/Index')
+                ->where('nodes.0.online', true));
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* 一键安装：一个字段都不填 */
+    /* ------------------------------------------------------------------ */
+
+    public function test_the_one_click_button_hands_out_a_command_without_creating_a_node(): void
+    {
+        $this->actingAs($this->admin())
+            ->post(route('admin.nodes.quick'))
+            ->assertRedirect()
+            ->assertSessionHas('install_command')
+            ->assertSessionHas('install_expires_at')
+            ->assertSessionHas('quick_node');
+
+        $this->assertSame(0, Node::count());
+
+        $token = NodeProvisionToken::sole();
+
+        $this->assertSame('节点 01', $token->name);
+        $this->assertSame('XX', $token->country_code);
+        $this->assertSame(8388, $token->port);
+        $this->assertSame(config('panel.node.default_method'), $token->method);
+
+        $command = (string) session('install_command');
+        $this->assertStringStartsWith('curl -fsSL ', $command);
+        $this->assertStringContainsString(route('nodes.install', ['token' => $token->token]), $command);
+
+        // 端口不在命令里，也不在表单里，所以只能由提示文案交代。
+        $this->assertStringContainsString('8388', (string) session('success'));
+        $this->assertSame(8388, session('quick_node')['port']);
+    }
+
+    public function test_quick_defaults_skip_a_port_another_node_already_uses(): void
+    {
+        $this->node(['port' => 8388]);
+
+        $defaults = app(NodeProvisioner::class)->quickDefaults();
+
+        $this->assertSame(8389, $defaults['port']);
+        $this->assertSame('节点 02', $defaults['name']);
+        $this->assertSame('XX', $defaults['country_code']);
+        $this->assertSame(config('panel.node.default_group'), $defaults['group']);
+    }
+
+    public function test_quick_defaults_keep_counting_past_a_name_that_is_taken(): void
+    {
+        // 节点数只有 1，但 "节点 02" 已经被占，序号必须继续往后找。
+        $this->node(['name' => '节点 02', 'port' => 8388]);
+
+        $this->assertSame('节点 03', app(NodeProvisioner::class)->quickDefaults()['name']);
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* 安装时上报的国家 */
+    /* ------------------------------------------------------------------ */
+
+    public function test_a_reported_country_names_an_automatically_named_node(): void
+    {
+        $token = $this->issue(['name' => '节点 01', 'country_code' => 'XX']);
+
+        $this->postJson(route('api.nodes.register'), ['token' => $token->token, 'country' => 'hk'])
+            ->assertCreated()
+            ->assertJsonPath('node.name', '香港 · 01');
+
+        $this->assertSame('HK', Node::sole()->country_code);
+
+        $this->assertSame('香港', CountryNames::zh('hk'));
+        $this->assertNull(CountryNames::zh('ZZ'));
+    }
+
+    public function test_a_reported_country_does_not_overwrite_the_region_on_the_token(): void
+    {
+        $token = $this->issue();
+
+        $this->postJson(route('api.nodes.register'), ['token' => $token->token, 'country' => 'JP'])
+            ->assertCreated();
+
+        $node = Node::sole();
+
+        $this->assertSame('HK', $node->country_code);
+        $this->assertSame('香港 · 02', $node->name);
+    }
+
+    public function test_a_reported_country_with_no_chinese_name_still_sets_the_code(): void
+    {
+        $token = $this->issue(['name' => '节点 01', 'country_code' => 'XX']);
+
+        $this->postJson(route('api.nodes.register'), ['token' => $token->token, 'country' => 'ZZ'])
+            ->assertCreated();
+
+        $node = Node::sole();
+
+        // 查不到中文名就只写代码：编一个假地区比显示 "ZZ" 更误导人。
+        $this->assertSame('ZZ', $node->country_code);
+        $this->assertSame('节点 01', $node->name);
+    }
+
+    public function test_registering_without_a_country_keeps_the_placeholder(): void
+    {
+        // 探测失败（没外网、接口超时）时脚本不会带 country，注册照常成功。
+        $token = $this->issue(['name' => '节点 01', 'country_code' => 'XX']);
+
+        $this->postJson(route('api.nodes.register'), ['token' => $token->token])->assertCreated();
+
+        $node = Node::sole();
+
+        $this->assertSame('XX', $node->country_code);
+        $this->assertSame('节点 01', $node->name);
+    }
+
+    public function test_register_rejects_a_country_that_is_not_a_two_letter_code(): void
+    {
+        $token = $this->issue(['country_code' => 'XX']);
+
+        foreach (['HKG', 'h1'] as $bad) {
+            $this->postJson(route('api.nodes.register'), ['token' => $token->token, 'country' => $bad])
+                ->assertUnprocessable()
+                ->assertJsonValidationErrors('country');
+        }
+
+        $this->assertSame(0, Node::count());
+    }
+
+    public function test_the_install_script_reports_the_country_it_detects(): void
+    {
+        $token = $this->issue();
+
+        $script = $this->get(route('nodes.install', ['token' => $token->token]))->getContent();
+
+        // 探测失败不能让安装中断：整行以 `|| true` 收尾，否则 set -e 会直接退出。
+        $this->assertMatchesRegularExpression(
+            '/COUNTRY=\$\(curl[^\n]*ipinfo\.io\/country[^\n]*\|\| true\)/',
+            $script,
+        );
+        // 国家码由 jq 的条件表达式决定，不是拼字符串拼进去的。
+        $this->assertStringContainsString('--arg country', $script);
+        $this->assertStringContainsString('test("^[A-Z]{2}$")', $script);
+    }
+}

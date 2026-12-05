@@ -1,0 +1,44 @@
+*.log
+.DS_Store
+.env
+.env.backup
+.env.production
+.phpactor.json
+.phpunit.result.cache
+/.codex
+/.cursor/
+/.idea
+/.nova
+/.phpunit.cache
+/.vscode
+/.zed
+/auth.json
+# 开发库：里面是演示账户、密码哈希和会话记录，永远不该进公开仓库
+/database/*.sqlite
+/node_modules
+# public/build is intentionally tracked: the shipped archive must run on a
+# server without Node.js, so the Vite output ships with the code.
+/public/fonts-manifest.dev.json
+/public/hot
+/public/storage
+/release
+# 发布工作流组装 Pages 产物用的临时目录
+/_site
+/storage/*.key
+/storage/app/install.lock
+/storage/app/installer.token
+/storage/framework/testing
+/storage/pail
+# 更新暂存与备份（下载的包、回滚用的 zip）
+/storage/app/updates
+# 只服务于本机开发的 AI 工具链配置
+/.claude
+/.mcp.json
+/boost.json
+/AGENTS.md
+/CLAUDE.md
+/vendor
+_ide_helper.php
+Homestead.json
+Homestead.yaml
+Thumbs.db

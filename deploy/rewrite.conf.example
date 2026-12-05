@@ -1,0 +1,17 @@
+# 宝塔「网站 → 设置 → 伪静态」可直接粘贴这段（Apache 用户由 public/.htaccess 自动处理）
+
+location / {
+    try_files $uri $uri/ /index.php?$query_string;
+}
+
+# 关闭目录列表
+autoindex off;
+
+# 保护敏感文件
+location ~* \.(env|log|md|lock|sql|sh|yml|yaml)$ {
+    deny all;
+}
+
+location ~ /\.(?!well-known).* {
+    deny all;
+}

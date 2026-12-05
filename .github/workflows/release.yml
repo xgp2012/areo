@@ -1,0 +1,179 @@
+name: Release
+
+# 推一个 v 开头的 tag 就发一版：
+#   git tag v1.0.1 && git push origin v1.0.1
+#
+# 做四件事：跑测试 → 打发布包 → 生成更新站 → 部署到 GitHub Pages 并附到 Release。
+# 版本号只从 tag 取（写进 VERSION 文件），所以包里的 config('panel.version')
+# 和更新站发布的清单永远是同一个数字。
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号（不带 v），留空则用仓库里的 VERSION 文件'
+        required: false
+        type: string
+
+permissions:
+  contents: write   # 创建 GitHub Release
+  pages: write      # 部署 Pages
+  id-token: write   # Pages 的 OIDC 部署
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PHP_VERSION: '8.4'
+  NODE_VERSION: '22'
+  # 项目站点的 Pages 地址：https://<owner>.github.io/<repo>
+  SITE_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # 生成更新说明要读历史提交
+
+      - name: 解析版本号
+        id: version
+        run: |
+          set -euo pipefail
+          if [ -n "${{ inputs.version }}" ]; then
+            version="${{ inputs.version }}"
+          elif [ "${{ github.ref_type }}" = "tag" ]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="$(tr -d '[:space:]' < VERSION)"
+          fi
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+(\.[0-9]+){1,3}(-[0-9A-Za-z.]+)?$'; then
+            echo "::error::版本号不合法：$version"
+            exit 1
+          fi
+          printf '%s\n' "$version" > VERSION
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "本次发布版本：$version"
+
+      - name: 准备 PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ env.PHP_VERSION }}
+          # pdo_sqlite 必须显式列出来：测试跑在 SQLite 内存库上。
+          extensions: ctype, curl, dom, fileinfo, filter, hash, mbstring, openssl, pcre, pdo_mysql, pdo_sqlite, sqlite3, session, tokenizer, xml
+          coverage: none
+
+      - name: 准备 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: 安装依赖
+        run: composer install --no-interaction --prefer-dist --no-progress
+
+      - name: 准备测试环境
+        run: |
+          # 仓库里没有 .env（也不该有）。测试要跑起来必须先有 APP_KEY，
+          # 否则会话与加密中间件会直接抛 "No application encryption key"。
+          cp .env.example .env
+          php artisan key:generate
+
+      - name: 构建前端
+        run: |
+          npm ci
+          npm run build
+
+      - name: 跑测试
+        run: php artisan test --compact
+
+      - name: 打发布包
+        run: |
+          mkdir -p release
+          php artisan panel:package --with-vendor \
+            --output="release/aero-panel-${{ steps.version.outputs.version }}.zip"
+
+      - name: 生成更新说明
+        run: |
+          set -euo pipefail
+          mkdir -p updates-site
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            previous="$(git describe --tags --abbrev=0 "${GITHUB_REF_NAME}^" 2>/dev/null || true)"
+            if [ -n "$previous" ]; then
+              range="${previous}..${GITHUB_REF_NAME}"
+            else
+              range="${GITHUB_REF_NAME}"
+            fi
+            {
+              echo "版本 ${{ steps.version.outputs.version }}"
+              echo
+              git log --no-merges --pretty='- %s' "$range"
+            } > updates-site/RELEASE_NOTES.md
+          else
+            printf '版本 %s（手动发布）\n' "${{ steps.version.outputs.version }}" > updates-site/RELEASE_NOTES.md
+          fi
+          cat updates-site/RELEASE_NOTES.md
+
+      - name: 取回已有发布历史
+        run: |
+          # 站点第一次发布时这里会 404，从空历史开始即可。
+          curl -fsS --max-time 20 "${SITE_URL}/releases.json" -o updates-site/releases.json \
+            || echo '[]' > updates-site/releases.json
+
+      - name: 生成更新站
+        run: |
+          php updates-site/publish.php \
+            --file="release/aero-panel-${{ steps.version.outputs.version }}.zip" \
+            --version="${{ steps.version.outputs.version }}" \
+            --notes-file=updates-site/RELEASE_NOTES.md \
+            --base-url="${SITE_URL}"
+
+      - name: 组装 Pages 产物
+        run: |
+          mkdir -p _site
+          cp updates-site/index.html _site/
+          cp -r updates-site/api _site/
+          cp -r updates-site/releases _site/
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: 附到 GitHub Release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release/aero-panel-${{ steps.version.outputs.version }}.zip
+          body_path: updates-site/RELEASE_NOTES.md
+          name: v${{ steps.version.outputs.version }}
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
+
+      - name: 输出面板要填的地址
+        run: |
+          echo "### 更新站已发布" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "在面板后台「系统更新」里填这个地址：" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          echo "${SITE_URL}/api/latest.json" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"

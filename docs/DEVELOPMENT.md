@@ -1,0 +1,1422 @@
+# 开发文档
+
+面向**修改这份代码的人**。部署安装请看 [README.md](../README.md)，本文只讲代码怎么组织、
+为什么这么组织、改哪里、怎么验证。
+
+---
+
+## 1. 这份文档与 README 的分工
+
+| 文档 | 读者 | 内容 |
+| --- | --- | --- |
+| `README.md` | 运维 / 站长 | 怎么装、怎么配宝塔、怎么排错、功能清单 |
+| `docs/DEVELOPMENT.md`（本文） | 开发者 | 架构、数据模型、接口契约、测试、开发约定 |
+
+一条硬规则贯穿全项目，改动前必须知道：
+
+> **首页与登录页不允许出现预设或编造的数据。**
+> 所有对外展示的指标由 `App\Support\SiteStats` 在每次请求时从数据库聚合，
+> 没有数据就如实显示 `0`。任何"看起来更好看"的硬编码数字都是回归缺陷，
+> 已有 `test_home_stats_reflect_the_database_not_hardcoded_values` 守住这条线。
+
+---
+
+## 2. 本地开发
+
+### 2.1 环境要求
+
+| 组件 | 版本 | 说明 |
+| --- | --- | --- |
+| PHP | **>= 8.3** | `composer.json` 里 `php: ^8.3`；安装器自身要求 `Installer::MIN_PHP = '8.3.0'` |
+| 扩展 | 见下表 | 与 `Installer::REQUIRED_EXTENSIONS` 完全一致 |
+| MySQL | **>= 5.7**（建议 8.0） | `Installer::MIN_MYSQL = '5.7.0'` |
+| Node.js | >= 22.12 | 仅本地构建前端；**服务器不需要** |
+
+本机（Windows）已装好的位置：
+
+| 工具 | 路径 |
+| --- | --- |
+| PHP 8.4.13 | `D:\TZZ\tools\php84\php.exe` |
+| Composer 2.11.3 | `D:\TZZ\tools\composer.phar` |
+| MySQL 8.0.29 | `D:\TZZ\tools\mysql80\` → 127.0.0.1:3306 |
+| MySQL 5.7.43 | `D:\TZZ\tools\mysql57\` → 127.0.0.1:3307，数据目录 `D:\TZZ\tools\mysql57-data` |
+
+MySQL 账号：8.0 用 `sspanel/sspanel`（或 `root/root`）；5.7 的 `root` 无密码。
+
+必需扩展（13 个，定义于 `app/Support/Installer.php`）：
+
+```
+ctype curl dom fileinfo filter hash mbstring openssl pcre session tokenizer xml pdo_mysql
+```
+
+### 2.2 首次拉起
+
+```bash
+composer install
+cp .env.example .env          # Windows: Copy-Item .env.example .env
+php artisan key:generate
+# 在 .env 里填 DB_*，然后：
+php artisan migrate --seed
+npm install
+npm run build                 # 或 npm run dev
+php artisan serve
+```
+
+`composer run setup` 把上面这一串串起来了，可以用它。
+
+Windows 上还有 `start.ps1`：它会检查 MySQL 是否在 3306 监听、没起就拉起，
+然后启动 `artisan serve`。路径写死在脚本里，按需修改。
+
+### 2.3 演示账户（仅 `--seed` 后存在）
+
+| 账户 | 密码 | 角色 |
+| --- | --- | --- |
+| `admin@aero.test` | `password` | 管理员 |
+| `user@aero.test` | `password` | 普通用户 |
+
+邀请码 `AERO2024`。种子数据带 6 个节点、4 个套餐、2 条公告、30 天流量历史。
+
+> 种子数据**只影响 `migrate --seed`**。网页安装程序不导入任何演示数据，
+> 装完是空站，首页如实显示 0 —— 这是有意设计。
+
+### 2.4 同时跑 MySQL 5.7 做兼容性验证
+
+5.7 需要 `innodb_large_prefix=ON` + `innodb_default_row_format=dynamic`
+（否则 `varchar(255)` 唯一索引撞 767 字节上限）。这两项都是 **GLOBAL 变量**：
+
+```sql
+SET GLOBAL innodb_large_prefix = ON;          -- SESSION 会报 1229
+SET GLOBAL innodb_default_row_format = 'dynamic';
+```
+
+安装器不靠版本号猜这件事，而是**实测**（`supportsLongIndexes()`：建临时库 →
+建 `email VARCHAR(255) UNIQUE` → 删库），因为同一个 5.7 版本可能带着不同的配置。
+
+---
+
+## 3. 技术栈
+
+版本取自 `composer.json` / `package.json`，不是估计值。
+
+**后端**
+
+| 包 | 版本 |
+| --- | --- |
+| PHP | `^8.3` |
+| laravel/framework | `^13.17` |
+| inertiajs/inertia-laravel | `^3.8` |
+| tightenco/ziggy | `^2.7` |
+| laravel/tinker | `^3.0` |
+| phpunit/phpunit | `^12.5.12` |
+| laravel/pint | `^1.27` |
+
+**前端**
+
+| 包 | 版本 |
+| --- | --- |
+| vue | `^3.5.46` |
+| @inertiajs/vue3 | `^3.11.0` |
+| vite | `^8.0.0` |
+| laravel-vite-plugin | `^3.1` |
+| @vitejs/plugin-vue | `^6.0.11` |
+| tailwindcss | `^4.0.0` |
+| ziggy-js | `^2.7.0` |
+
+**字体**（打包进 `public/build`，不依赖外网 CDN）：
+`Inter Variable`（正文）、`Bricolage Grotesque Variable`（标题）、`IBM Plex Mono`（数据）。
+
+---
+
+## 4. 架构总览
+
+### 4.1 请求生命周期
+
+```
+浏览器
+  │
+  ├─ 全局中间件（最外层）
+  │    RedirectToInstaller ──── 没装 → 302 到 /install（api/* 改为 503 JSON）
+  │         │                    已装 / 白名单 → 放行
+  │         ↓
+  ├─ web 组
+  │    HandleInertiaRequests ── 共享 app / auth / flash 到所有页面
+  │    AddLinkHeadersForPreloadedAssets
+  │         ↓
+  ├─ 路由级中间件（按组声明）
+  │    auth → active → admin
+  │         │     │       └─ 非管理员 403
+  │         │     └─ 账户被停用 → 登出 + 302 /login
+  │         └─ 未登录 → 302 /login
+  │         ↓
+  ├─ 控制器 → Inertia::render('Page', $props)
+  │         ↓
+  └─ resources/views/app.blade.php（只有一个 #app 空壳）
+            ↓
+       resources/js/app.js → createInertiaApp → Pages/*.vue
+```
+
+`/install` 走的是**另一条路**：它挂在 `install.guard` 中间件下，
+**不在 `web` 组**（见 `bootstrap/app.php` 的 `then:` 回调）。原因见 §7。
+
+### 4.2 为什么中间件顺序是这个顺序
+
+`RedirectToInstaller` 被 `prepend` 到全局栈，排在 `web` 组之前。这不是洁癖：
+未安装时既没有 `APP_KEY`（加密 Cookie 无法解密）也没有数据库
+（`SESSION_DRIVER=database` 会直接炸），所以"未安装"的判定必须发生在
+任何依赖加密或数据库的中间件之前，否则全新上传的站点对每个请求都返回 500。
+
+`active`（`EnsureUserIsActive`）放在 `auth` 之后、`admin` 之前，而不是塞进 `web` 组：
+它只在**已登录**的请求上有意义，且必须在授权判定之前跑 —— 否则一个被停用的管理员
+会先通过 `admin` 的 403 检查逻辑、再被别的中间件拦下，错误码和提示都不对。
+停用时它做的是 `Auth::logout()` + `session()->invalidate()` + 重定向，而不是返回 403，
+这样浏览器里的会话被真正清掉，不会在下一个请求里继续带着旧 Cookie。
+
+### 4.3 目录结构
+
+```
+app/
+├── Console/Commands/
+│   ├── PackageRelease.php        panel:package      打发布包
+│   ├── LockInstaller.php         panel:lock-installer
+│   └── UnlockInstaller.php       panel:unlock-installer
+├── Http/
+│   ├── Controllers/
+│   │   ├── Admin/                后台（需 admin 中间件）
+│   │   ├── Api/                  TrafficReportController
+│   │   ├── Auth/                 Login / Register
+│   │   ├── HomeController        首页
+│   │   ├── DashboardController   用户控制台
+│   │   ├── PlanController        套餐 / 下单 / 支付
+│   │   ├── SubscriptionController 订阅链接出口
+│   │   ├── SubscriptionTokenController 重置订阅令牌
+│   │   ├── NodeInstallController  节点安装脚本出口（令牌即凭据）
+│   │   └── InstallController     安装向导
+│   └── Middleware/
+│       ├── RedirectToInstaller.php
+│       ├── EnsurePanelIsNotInstalled.php
+│       ├── EnsureUserIsActive.php      停用账户当场吊销会话
+│       ├── EnsureUserIsAdmin.php
+│       └── HandleInertiaRequests.php
+├── Models/                       10 个模型，见 §5
+├── Services/
+│   ├── SubscriptionLinkBuilder.php  订阅内容（含按套餐筛线路）
+│   ├── PlanActivation.php           订单发货唯一实现
+│   ├── NodeProvisioner.php          安装令牌的签发与兑换
+│   ├── NodeInstallScript.php        节点安装脚本（bash 模板）
+│   ├── NodeConfigBuilder.php        下发给节点的 Xray 配置
+│   └── NodeUserDirectory.php        节点该跑哪些账户 + revision
+└── Support/
+    ├── Installer.php             安装器核心（~840 行）
+    ├── EnvFile.php               .env 写入与转义
+    ├── Format.php                字节 / 金额 / 日期格式化
+    └── SiteStats.php             对外指标唯一来源
+
+resources/
+├── css/app.css                   设计令牌 + 组件类
+├── js/
+│   ├── app.js                    Inertia 入口
+│   ├── Components/               BrandMark / FlashToast / MeterBar
+│   ├── Layouts/                  SiteLayout（营销页）/ AppLayout（登录后）
+│   └── Pages/                    每个 Inertia 页面
+└── views/
+    ├── app.blade.php             Inertia 外壳
+    └── installer.php             安装向导（独立，不用 Blade 继承）
+
+routes/
+├── web.php                       全部业务路由（含限流中间件）
+├── api.php                       3 条：节点注册 / 账户下发 / 流量上报
+├── install.php                   2 条，挂在 install.guard 下
+└── console.php
+
+tests/
+├── TestCase.php                  在 setUp 里写测试用安装锁（见 §11.2）
+├── Unit/                         Format / EnvFile（纯逻辑，不启框架）
+└── Feature/                      业务、安装器、上报、后台、限流、轮换，见 §11.1
+
+deploy/                           nginx.conf / rewrite.conf 示例
+install.sh                        宝塔上的一次性准备脚本
+start.ps1                         Windows 本地一键启动
+```
+
+---
+
+## 5. 数据模型
+
+**16 张表** + Laravel 自己的 `migrations` 记录表（4 个迁移文件）。
+`users` 在主迁移里，业务表在 `create_panel_tables` 里。
+
+> 节点接入那几张表（`node_plan` / `node_provision_tokens` / `nodes.last_seen_at`）
+> 放在第二个业务迁移 `2026_02_01_000000_add_node_provisioning_tables` 里，
+> 所以现在是 **18 张表**、5 个迁移文件。
+
+### 5.1 关系图
+
+```
+users ──┬── subscriptions ──→ plans ──→ node_plan ──→ nodes
+        ├── traffic_logs  ──→ nodes
+        ├── tickets ──→ ticket_messages
+        └── referred_by ──→ users（自引用，邀请人）
+
+settings            独立键值表（key 为主键）
+announcements       独立
+node_provision_tokens  一次性安装令牌，兑换后写 used_at 并指向新建的 node
+```
+
+### 5.2 表说明
+
+**`users`** — 一个账户同时是「登录用户」和「代理凭据载体」。
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `email` | varchar(255) UNIQUE | 登录名 |
+| `nickname` / `name` | varchar | 展示名，`displayName()` 优先 `nickname` |
+| `is_admin` / `is_active` | boolean | 后台权限 / 能否登录 |
+| `balance` | decimal(12,2) | 余额，可用于 `balance` 支付 |
+| `traffic_used` / `traffic_limit` | bigint | **字节**，不是 GB |
+| `uuid` | varchar(36) UNIQUE | 客户端 / 上报匹配用 |
+| `secret` | varchar(64) | Shadowsocks 密码 |
+| `sub_token` | varchar(40) UNIQUE | 订阅链接令牌 |
+| `invite_code` | varchar(12) UNIQUE | 邀请码 |
+| `referred_by` | FK self, nullOnDelete | 邀请人 |
+| `expired_at` | timestamp | **NULL 视为已过期**（见下） |
+
+`User::booted()` 在创建时自动生成 `uuid` / `secret` / `sub_token` / `invite_code`，
+所以新建用户不需要手动填这些。
+
+> **注意 `isExpired()` 的语义**：`expired_at === null` 返回 `true`。
+> 即「没有到期时间 = 已过期 = 不能连接」。新注册用户默认 `traffic_limit = 0`
+> 且 `expired_at = null`，因此未购套餐前 `canConnect()` 为 `false`。这是有意的。
+
+**`plans`** — 套餐模板。`traffic_gb` 是 GB 整数，下单时换算成字节。
+`slug` 唯一，种子数据用它做 `updateOrCreate` 的锚点。
+
+**`nodes`** — 线路。
+
+| 字段 | 说明 |
+| --- | --- |
+| `group` | 分组（"亚太"/"欧洲"），首页按它筛选，已建索引 |
+| `country_code` | 2 位，首页统计国家数用它去重 |
+| `password` | **节点上报密钥**，不是用户密码；创建时自动生成 40 位随机串 |
+| `load` | 0–100 的负载值，`health()` 据此分三档：>=85 拥塞 / >=60 繁忙 / 其它通畅 |
+| `rate` | 倍率（100 = 1.0x） |
+| `last_seen_at` | agent 每次拉账户列表时由面板写入；`isOnline()` = 3 分钟内有心跳 |
+
+`load` 是人工/外部写入的负载值，`last_seen_at` 才是**真实的存活信号**：后台「在线」
+读的就是它，`load` 依旧是手工维护（没有延迟探测，见 §14）。
+
+**`node_plan`** — 套餐与节点的多对多。空集表示"这个套餐没划线路"，订阅端回落到
+全部启用节点，所以升级不会让老用户突然没有线路（见 §10.4）。
+
+**`node_provision_tokens`** — 后台点「安装新节点」时生成的一次性令牌，带着名称/分组/
+地区/端口/加密方式。`token` 48 位随机串，2 小时过期，兑换后写 `used_at` 与 `node_id`。
+`isUsable()` = 未使用 **且** 未过期——只判一半会让上周泄露的命令今天还能装出一台节点。
+
+**`subscriptions`** — 订单与订阅合一的表。`getRouteKeyName()` 返回 `order_no`，
+所以 URL 里出现的是业务单号而不是自增 ID。`status` ∈ `pending|paid|cancelled`。
+
+**`traffic_logs`** — 按天、按节点的用量流水。`(user_id, recorded_on)` 有联合索引，
+`recorded_on` 单独也有索引（控制台 30 天曲线要按日期扫）。
+
+> **`users.traffic_used` 与 `SUM(traffic_logs)` 会长期不等，这是设计而非缺陷。**
+> `traffic_used` 是"本期已用"，买套餐时归零；`traffic_logs` 是永久流水，从不删改。
+> 所以演示库里 `traffic_used` 是 46 GB 而流水合计 70.4 GB。要算"累计流量"用流水
+> （`SiteStats` 就是这么做的），要判断"还能不能连"用 `traffic_used`。
+> 另：`recorded_on` 用面板展示时区（`config('app.display_timezone')`，默认 `Asia/Shanghai`）
+> 取日期，而这个改动之前写入的行是 UTC 日期，历史数据在切换当天会有一条错位。
+
+**`announcements`** — `visible()` scope = 已发布 + `published_at` 为空或已到时间。
+
+**`settings`** — `key` 是主键。读走 `Setting::get()`，内部 `Cache::rememberForever`；
+写走 `Setting::put()` 并 `Cache::forget`。两个方法都 `try/catch` 兜底：
+安装前表可能不存在，不能因此 500。
+
+**`tickets` / `ticket_messages`** — 表已建、模型与关系已定义，但**还没有面向用户的
+工单页面和路由**。后台仪表盘会统计 `open` 数量。这属于"骨架已就位、UI 未做"。
+
+### 5.3 修改表结构的规矩
+
+- 改现有表 → `php artisan make:migration`，**不要**改已提交的迁移文件。
+- 新增板块 → 加进 `create_panel_tables` 还是新迁移？新迁移。
+- 新增表后**必须**同步 `Installer::APPLICATION_TABLES` **和**
+  `Installer::PANEL_MIGRATION_TABLES`（见 §7.4），否则安装中断后的自动恢复会漏删
+  这张表，或者把半成品库误判成装好的库。
+
+### 5.4 时区：存储用 UTC，分桶用展示时区
+
+这一条踩过坑，写清楚，别再混。
+
+| 用途 | 用哪个时钟 | 说明 |
+| --- | --- | --- |
+| `timestamp` 列（`expired_at` / `paid_at` / `starts_at` …） | **UTC**（`config('app.timezone')`，别动它） | 改 `app.timezone` 会把库里所有已存时间戳整体平移 8 小时 —— 用户的到期日会凭空变长/变短 |
+| "今天""本月""30 天窗口" | **展示时区** `config('app.display_timezone')`（`APP_DISPLAY_TIMEZONE`，默认 `Asia/Shanghai`） | 面板是给 +08:00 的运营看的；用 UTC 分桶会让"今日流量"在本地 00:00–08:00 显示成昨天 |
+| `traffic_logs.recorded_on`（date 列） | 写入时按**展示时区**取日期 | 与上面同一口径，否则"今天"的流水查不到 |
+
+写法固定成这个形状，不要手算偏移：
+
+```php
+$today = now()->setTimezone(config('app.display_timezone'))->startOfDay();
+$since = $today->copy()->subDays(29);
+
+// 拿它和 timestamp 列比较时再换回 UTC
+$rows = Subscription::query()->where('paid_at', '>=', $today->copy()->setTimezone('UTC'))->get();
+```
+
+> **已知的历史错位**：`recorded_on` 改成展示时区之前写入的行带的是 UTC 日期，
+> 所以切换当天的历史曲线会有一条错位。这是有意的取舍 —— 用一次性的历史错位，
+> 换"以后每天的桶都是对的"，比整体平移所有时间戳安全得多。
+>
+> 另：MySQL 会话时区（`+08:00`）与 PHP 的 UTC 不一致，但本项目的日期值**全部由 PHP 生成**，
+> 不用 `NOW()` / `CURDATE()` 之类，所以两边不一致不会造成读写矛盾。新增 SQL 时别引入
+> `NOW()`，否则会踩回来。
+
+---
+
+## 6. 路由与控制器
+
+### 6.1 路由一览（`routes/web.php`）
+
+| Method | URI | Name | 中间件 |
+| --- | --- | --- | --- |
+| GET | `/` | `home` | — |
+| GET | `/subscription/{token}` | `subscription.show` | `throttle:60,1` |
+| GET | `/nodes/install/{token}` | `nodes.install` | `throttle:30,1`（无鉴权，令牌即凭据） |
+| GET/POST | `/login` | `login` / `login.store` | `guest`；POST 另加 `throttle:login` |
+| GET/POST | `/register` | `register` / `register.store` | `guest`；POST 另加 `throttle:register` |
+| POST | `/logout` | `logout` | `auth`,`active` |
+| GET | `/dashboard` | `dashboard` | `auth`,`active` |
+| GET | `/plans` | `plans` | `auth`,`active` |
+| POST | `/plans/{plan}/subscribe` | `plans.subscribe` | `auth`,`active`,`throttle:20,1` |
+| GET | `/orders/{subscription}` | `plans.checkout` | `auth`,`active` |
+| POST | `/orders/{subscription}/pay` | `plans.pay` | `auth`,`active` |
+| POST | `/subscription/rotate` | `subscription.rotate` | `auth`,`active` |
+| GET | `/admin` | `admin.dashboard` | `auth`,`active`,`admin` |
+| … | `/admin/{users,nodes,plans,orders,announcements}` | `admin.*` | `auth`,`active`,`admin` |
+| POST | `/admin/nodes/quick` | `admin.nodes.quick` | `auth`,`active`,`admin`（一键安装，无需参数） |
+| POST | `/admin/nodes/provision` | `admin.nodes.provision` | `auth`,`active`,`admin`（高级选项，带参数） |
+| POST | `/admin/nodes/{node}/rotate` | `admin.nodes.rotate` | `auth`,`active`,`admin` |
+| GET | `/admin/updates` | `admin.updates.index` | `auth`,`active`,`admin` |
+| POST | `/admin/updates/check` | `admin.updates.check` | `auth`,`active`,`admin` |
+| POST | `/admin/updates/source` | `admin.updates.source` | `auth`,`active`,`admin`（保存更新站地址） |
+| POST | `/admin/updates/apply` | `admin.updates.apply` | `auth`,`active`,`admin` |
+
+`routes/api.php` 三条（都不走 session）：
+
+| Method | URI | Name | 限流 |
+| --- | --- | --- | --- |
+| POST | `/api/nodes/register` | `api.nodes.register` | `throttle:10,1` |
+| GET | `/api/nodes/{node}/users` | `api.nodes.users` | `throttle:120,1` |
+| POST | `/api/nodes/{node}/traffic` | `api.nodes.traffic` | `throttle:120,1` |
+
+`/up` 是 Laravel 健康检查；`/storage/{path}` 是本地磁盘直出。
+
+### 6.2 下单 → 支付的状态流转
+
+`PlanController::store()` 只建单；免费套餐当场发货：
+
+```
+POST /plans/{plan}/subscribe
+  └─ 建 Subscription
+       status = price > 0 ? 'pending' : 'paid'
+       └─ 免费套餐：直接 paid + paid_at = now()，并立即 PlanActivation::activate()
+
+GET /orders/{order_no}          确认页
+POST /orders/{order_no}/pay     模拟支付（只接受 pending 单）
+  └─ payment_method ∈ alipay | wechat | balance
+       balance 用条件更新扣款（where balance >= amount + decrement），余额不足 422
+       发货：PlanActivation::activate()
+```
+
+**发货只有一处实现**：`App\Services\PlanActivation::activate($user, $order)`。
+结账、模拟支付、后台「标记为已支付」三条路径都调它，否则它们的语义一定会分叉
+（后台那条曾经把 `expired_at` 重置成 `now() + duration`，静默删掉用户剩余天数）。
+
+`activate()` 做三件事：`subscription` 置 paid 并写 `starts_at` / `expires_at`；
+`user.traffic_limit = traffic_gb * 1024^3`；**`user.traffic_used` 归零**（用量是"本期"口径，
+不清零会让买小套餐的用户付完钱仍然 `canConnect() === false`）。
+
+**续费逻辑**：起点取 `max(now(), user.expired_at)`，所以未到期时续费是往后叠加，
+不会把剩余天数清零。
+
+**支付是模拟的**，不接任何网关。要接真实支付，只需替换 `pay()` 里
+`payment_method === 'balance'` 之外的分支，发货逻辑可原样复用。
+
+**安全边界**（都有测试）：
+
+- `abort_unless($subscription->user_id === $request->user()->id, 404)` —— 不能付别人的单
+- **只有 `pending` 能结算**：已 `paid` 直接跳转不重复发货；`cancelled` 回上一页并提示
+  「该订单已取消，请重新下单」（结算页也会渲染成"已取消"面板，不给支付按钮）
+- 余额不足返回 422；扣款是 `where balance >= amount` + `decrement` 的**单语句条件更新**，
+  不是"先读再判再写"—— 后者在并发双击下会透支
+- **免费套餐每个账户每个套餐只能领一次**：建单即发货，所以这条守卫必须在事务内、
+  并且先 `lockForUpdate()` 锁住账户行，否则并发两次都能通过检查
+- `order_no` 撞唯一索引时**有界重试**（3 次，只捕获唯一约束异常）。订单号是
+  `AP` + 秒级时间 + 6 位随机，同一秒内仍有撞号概率；撞了以前是 500，顾客直接丢单
+
+**订单状态机**（后台改单）：
+
+```
+pending ──→ paid      发货（写 starts_at / expires_at / paid_at）
+pending ──→ cancelled
+paid    ──→ pending   允许改回，但【不回收】已发的权益，也不清 paid_at
+paid    ──→ cancelled
+cancelled → 不能再变回 paid
+```
+
+`starts_at` 是"这一单已经发过货"的唯一标记（只有 `PlanActivation` 会写它）。
+判定用 `starts_at !== null` 而不是 `status === 'paid'` —— 因为 `paid → pending → paid`
+这条路以前会把 `paid_at` 抹掉，于是同一单被发了两次周期。
+
+**关于 `paid_at`**：改状态时**不清空**它。它是"什么时候收到的钱"的审计记录，
+清空会同时让后台的月度收入统计少算。
+
+### 6.3 后台的自我保护
+
+- `EnsureUserIsAdmin` → 非管理员 403，未登录 401
+- 管理员**不能撤销自己的管理员权限**（`UserController::update`）
+- 管理员**不能删除自己**（`UserController::destroy`）
+- `admin.users.index` 用 `with(subscriptions)` 预加载，避免 N+1；
+  有专门测试 `test_admin_user_index_does_not_scale_queries_with_page_size` 守着
+- **停用或降权会当场吊销会话**：`User::revokeSessions()` 删掉 `sessions` 表里该用户的
+  所有行并轮换 `remember_token`。只靠 `EnsureUserIsActive` 也能拦住下一个请求，但
+  remember-me 的 Cookie 有 400 天寿命，不轮换 token 的话"先停用再启用"会把所有还留着
+  旧 Cookie 的浏览器全部复活
+- **改用户是部分更新**：只写请求里真的带了的字段。以前是全量写，于是"只想停用一个账户"
+  会把它没提交的 `traffic_limit` 写成 0、`expired_at` 写成 null —— 客户配额和到期日凭空消失
+
+### 6.4 限流与滥用防护
+
+限流器定义在 `AppServiceProvider::configureRateLimiting()`，用命名限流器而不是裸
+`throttle:5,1`，因为**键的选择比阈值更重要**。
+
+| 名字 | 桶 | 用在哪 |
+| --- | --- | --- |
+| `login` | `login:{小写邮箱}\|{ip}` 5/分 + `login-ip:{ip}` 30/分 | `POST /login` |
+| `register` | `register:{小写邮箱}\|{ip}` 3/分 + `register-ip:{ip}` 3/分 | `POST /register` |
+
+其余直接写在路由上：
+
+| 路由 | 限流 | 理由 |
+| --- | --- | --- |
+| `POST /plans/{plan}/subscribe` | `throttle:20,1` | 下单会建 pending 订单，不限可刷表 |
+| `GET /subscription/{token}` | `throttle:60,1` | 每个客户端都会轮询，但要有上限 |
+| `POST /api/nodes/{node}/traffic` | `throttle:120,1` | 节点上报 |
+
+**为什么登录用两个桶**：只按 IP 会让同一个 NAT 下一个人手滑就锁住所有人；只按账号
+则攻击者可以从任意位置锁死某个已知账号。两个桶叠起来，两边都不成立。
+
+**取键前必须判类型**：`$request->input('email')` 可能是数组（`email[]=x`），
+`(string)` 强转会抛 `Array to string conversion` → 未认证 500，而且崩在限流计数之前，
+等于连限流都绕过了。同样的坑在后台搜索的 `q` 上出现过一次，两处都用
+`is_string()` 守卫。
+
+### 6.5 事务与行锁
+
+凡是"读-判断-写"的路径都必须在事务里，并对**判断所依赖的那一行**加锁：
+
+| 路径 | 锁的对象 | 防的是什么 |
+| --- | --- | --- |
+| `PlanController::store` | `users` 行（`lockForUpdate`） | 并发领取同一个免费套餐都能通过"已领过"检查 |
+| `PlanController::pay` | `subscriptions` 行 → 再经 `PlanActivation` 锁 `users` 行 | 双击 / 并发结算，重复发货与重复扣款 |
+| `Admin\OrderController::update` | `subscriptions` 行 → 再锁 `users` 行 | 并发"标记已支付"发两次周期 |
+| `TrafficReportController` | 不需要显式锁 | 用的是 `increment()`，单语句原子 |
+
+**加锁顺序固定为「订单 → 用户」**，不要反着来：`store()` 只锁用户、不锁订单，
+`pay()` 与后台改单都先订单后用户，所以不存在环，不会死锁。新增路径请沿用这个顺序。
+
+`lockForUpdate()` 只有在事务里才有意义（MySQL 自动提交模式下它读完就释放）。测试跑在
+SQLite 上，`lockForUpdate` 是空操作，所以**并发行为在单测里验证不到** —— 单测能验证的是
+"读的是库里的当前值而不是调用方手里的陈旧模型"（见
+`test_activation_uses_the_stored_expiry_even_from_a_stale_model`）。
+
+---
+
+## 7. 安装器架构（本项目最特殊的部分）
+
+`app/Support/Installer.php` + `InstallController` + `resources/views/installer.php`
+`routes/install.php` + 两个中间件。这一块的设计约束和普通页面完全不同。
+
+### 7.1 三条硬约束
+
+1. **不能有 session / Cookie / 加密** —— 装之前没有 `APP_KEY`
+2. **不能有数据库** —— 装之前连不上，`Setting::get()` 之类的代码不能碰
+3. **不能用 Blade 继承 / 视图缓存** —— `storage/framework/views` 可能不可写
+
+所以：路由挂在 `web` 组**之外**，视图是裸 PHP 模板 `installer.php`，
+CSRF 用**文件令牌**（`Installer::csrfToken()` / `verifyCsrf()`，一次一用）。
+
+令牌的两条规则，改动时别破坏：
+
+1. **已存在且非空就原样返回，不要每次渲染都新铸。** 以前每次 GET 都覆盖，
+   于是任何人（`/install` 装之前是公开的）打开一次页面，就能让运维正在填的表单
+   在提交时报"表单已过期"。
+2. **只有匹配时才删除。** 先删后比会让一次垃圾 POST 作废掉合法令牌；
+   先比后删既保住了一次一用的语义，也挡住了这种作废。
+
+### 7.2 安装流水线
+
+`Installer::install()` 按顺序执行，任一步抛异常就停下并返回已产出的日志：
+
+```
+connect()                 连服务器 → 版本/索引能力探测 → (可选)建库 → 连目标库
+assertDatabaseIsEmpty()   已有账户就拒绝，除非是"上次装到一半"的单管理员
+writeEnv()                .env 存在则先备份成 .env.backup（只备份第一次，见下）
+configureDatabase()       运行时改写 config，purge 连接
+runMigrations()           含半成品自动恢复，见 7.4
+createAdministrator()     含断点续装语义，见 7.5
+writeSettings()           site_name / support_email
+clearStaleCaches()        删 bootstrap/cache/config.php 与编译后的视图
+writeLock()               写安装锁（含服务器指纹）
+revokeInstallerToken()    删掉表单令牌
+```
+
+**顺序上有一处刻意安排**：`assertServerCanHostSchema()` 在 `CREATE DATABASE`
+**之前**执行。这样服务器不满足条件时直接拒绝，不会留下一个建了一半的库。
+
+**`.env.backup` 只写一次**：重试安装时 `.env` 已经是安装器自己写的那份，
+再备份就会把运维**原始**的 `.env` 覆盖掉 —— 那是他们唯一的副本。
+
+### 7.3 安装锁与服务器指纹
+
+`storage/app/install.lock` 一旦存在，`/install` 返回 **404**（不是 403 ——
+不对外承认自己带安装器）。
+
+锁里记录 `server` 指纹：
+
+```php
+Installer::serverFingerprint()  // sha256(machine-id | hostname | OS family) 前 32 位
+```
+
+判定逻辑（`isInstalled()`）：
+
+| 锁的状态 | 结果 | 理由 |
+| --- | --- | --- |
+| 不存在 | 未安装 | — |
+| JSON 里的 `server` == 本机指纹 | **已安装** | 正常情况 |
+| `server` 是别的指纹 | 未安装 | 整包传到新服务器 |
+| 没有 `server` 字段 | 未安装 | 旧版本写的锁，无法证明是在本机装的 |
+| 非空但 JSON 解析失败 | **已安装** | 有人手动创建的，宁可保守 |
+
+指纹**故意不含目录路径** —— 同一台机器上换目录不该重开安装器。
+
+> 这一条是为真实故障加的：开发机上的 `install.lock` 被打进自压缩包，
+> 上传到服务器后 `/install` 一律 404。见 `InstallerTest` 里
+> `test_a_lock_from_another_server_reopens_the_wizard` 等 4 个用例。
+
+锁文件允许带 UTF-8 BOM（`lockInfo()` 会剥掉），因为运营可能用 Windows 编辑器打开它。
+
+#### 指纹与 open_basedir（真实故障，勿回退）
+
+`/etc/machine-id` 在站点目录**之外**，而宝塔和多数虚拟主机都用 `open_basedir`
+把 PHP 的可见范围限制在站点目录内。于是：
+
+```php
+if (! is_readable('/etc/machine-id')) { ... }   // ✗ 线上直接 500
+```
+
+`is_readable()` 会抛 `open_basedir restriction in effect` 警告，
+Laravel 把它转成 `ErrorException`，而这段代码在安装流程里 ——
+整个安装当场中断，报错就是用户看到的那一行。
+
+**规则：安装器里任何指向项目目录之外的探测，都必须加 `@`，且失败要视为正常结果。**
+
+现在的实现用 `@file_get_contents()`（失败返回 `false`，不抛警告），
+主机名走 `hostName()`，它额外处理了 `disable_functions` 把 `php_uname`
+禁掉的情况（调用被禁用的函数抛的是 `Error`，不是返回 `false`）。
+`open_basedir` 下读不到 machine-id 时，指纹退化为「主机名 + 操作系统家族」——
+强度略降，但依然满足用途（区分不同服务器）。
+
+守护用例：`test_fingerprint_survives_an_open_basedir_restriction`，
+它用子进程加 `-d open_basedir=` 复现真实条件（`open_basedir` 是 `PHP_INI_SYSTEM`，
+运行时改不了，只能开子进程）。
+
+### 7.4 中断后的自动恢复
+
+安装可能在 `migrate` 中途死掉（请求超时、`max_execution_time`、连接断）。
+后果是表建了一半，`migrations` 里没记录，重试撞 `Table 'plans' already exists`，
+运营就永久卡死。
+
+`runMigrations()` 因此会在迁移前跑 `hasPartialSchema()` 检查：
+
+```
+migrations 表不存在                    → 只要有任何应用表存在，就算半成品
+create_panel_tables 未记录但面板表存在  → 半成品（见下，这是最常见的一种）
+migrations 已记录 create_panel_tables  → 正常运行，绝不清理
+```
+
+中间那条是补上的：最初的实现只在 `migrations` **计数为 0** 时判半成品，
+而真实的半装态是"`0001_01_01_*` 已经记录、`create_panel_tables` 建到一半死掉"——
+计数不为 0，于是判定为正常，重试直接撞 `Table 'plans' already exists`。
+现在按**迁移名**判定：只要面板表存在而那条迁移没被记录，就按半成品处理。
+
+判定为半成品后 `dropApplicationTables()` **按依赖倒序**删表 ——
+子表在前、`users` 最后（它通过 `referred_by` 自引用）。
+
+> **为什么按倒序而不是关外键检查**：`SET FOREIGN_KEY_CHECKS=0` 是 MySQL 专有，
+> SQLite 要用 `PRAGMA`，而 `PRAGMA` 在事务里又无效。按依赖顺序删在任何数据库上
+> 都成立，也不需要任何厂商语句，所以测试能在 SQLite 上覆盖真实的删除逻辑。
+
+`APPLICATION_TABLES` **必须**随新表更新，否则恢复时会漏删，下次迁移照样撞表。
+
+### 7.5 断点续装的语义
+
+`createAdministrator()` 遇到已存在的同邮箱账户时：
+
+| 情况 | 行为 |
+| --- | --- |
+| 邮箱被**非管理员**占用 | 报错，拒绝 |
+| 邮箱已存在管理员，且**密码匹配** | 视为上一次装到一半，继续 |
+| 邮箱已存在管理员，但密码不匹配 | 报错，账户不动 |
+
+第三种是关键：`/install` 是公开的，纯"存在就跳过"会把它变成密码重置入口。
+要求密码匹配才能续装，就不会泄露也不允许接管。
+
+`assertDatabaseIsEmpty()` 配合这一点开了唯一的窄口：库里只有 1 个账户、
+且邮箱等于本次提交的管理员邮箱时放行。多于 1 个仍然拒绝，避免覆盖线上数据。
+
+### 7.6 修改安装器的检查清单
+
+- [ ] 新增必需 PHP 扩展 → 同步 `REQUIRED_EXTENSIONS` 和 `install.sh` 里的 `REQUIRED_EXT`
+- [ ] 新增数据表 → 同步 `APPLICATION_TABLES` **和** `hasPartialSchema()` 里那条迁移名
+- [ ] 新增 `.env` 键 → 加进 `writeEnv()` 的 `$values`
+- [ ] 改动校验规则 → 补 `InstallerTest` 用例
+- [ ] 改动锁语义 → 补对应指纹用例
+- [ ] 改动表单字段 → 字段要**可见可改**。`site_url` 曾经是隐藏域、值取自 `Host` 头，
+      等于让请求头决定写进 `.env` 的 `APP_URL`，而运营在页面上既看不见也改不了
+- [ ] 跑一遍 `php artisan panel:package --with-vendor` 后解压实测
+      （安装器的 bug 只有在真实解压目录里才会暴露）
+
+---
+
+## 8. 前端架构
+
+### 8.1 Inertia 约定
+
+- 页面组件必须放在 `resources/js/Pages/`，路径 == `Inertia::render()` 的第一个参数
+- 组件名和路径**大小写敏感**（`app.js` 用 `import.meta.glob` 精确查表，
+  找不到直接抛错，不会静默白屏）
+- 每个页面组件必须有**单个根元素**（Vue 要求，且有 lint 意义）
+- 用 `<Link>` 而不是 `<a>` 做站内跳转，否则丢失 SPA 体验
+- 用 Ziggy 的 `route()` 生成 URL，别手拼字符串
+
+### 8.2 共享 props（`HandleInertiaRequests::share`）
+
+所有页面都能拿到：
+
+```js
+app:   { name, tagline, support_email }   // 来自 settings，可后台改
+auth:  { user: { id, name, email, is_admin, balance } | null }
+flash: { success, error }                 // 由 FlashToast 消费
+```
+
+`app.name` / `app.tagline` 走 `Setting::get()`，装完就是数据库里的值。
+
+### 8.3 布局
+
+| 布局 | 用在哪 | 特征 |
+| --- | --- | --- |
+| `SiteLayout.vue` | Home / Login / Register | 营销页顶栏，未登录也能看 |
+| `AppLayout.vue` | Dashboard / Plans / Admin/* | 带侧边栏与账户态的登录后外壳 |
+
+### 8.4 新增一个页面
+
+1. 路由写进 `routes/web.php`，起个名字
+2. 控制器 `return Inertia::render('Foo/Bar', [...])`
+3. 建 `resources/js/Pages/Foo/Bar.vue`，`defineProps` 声明 props
+4. `npm run build`（或保持 `npm run dev`）
+5. 需要后台权限就套 `auth` + `admin` 中间件
+
+### 8.5 前端构建
+
+```bash
+npm run dev      # HMR，改完即时生效
+npm run build    # 产出 public/build/**（已提交进仓库）
+```
+
+`public/build` **是提交进 git 的**（`.gitignore` 里刻意去掉了 `/public/build`），
+这样服务器上没有 Node 也能跑。改完前端**必须**重新 `npm run build` 并提交产物，
+否则线上样式不变而本地正常 —— 这是最容易漏的一步。
+
+---
+
+## 9. 设计系统
+
+定义在 `resources/css/app.css` 的 `@theme` 里（Tailwind v4 语法，不是 `tailwind.config.js`）。
+主题：深色「航班运行控制台」。
+
+### 9.1 色板
+
+| 令牌 | 值 | 用途 |
+| --- | --- | --- |
+| `ink-950` | `#071215` | 页面底色 |
+| `ink-900` | `#0b1a1e` | 平面区块 |
+| `ink-850` | `#0e2126` | 卡片 |
+| `ink-800` | `#10252b` | 卡片高亮 |
+| `ink-700` / `ink-600` | `#17343c` / `#1f454f` | 边框、分隔 |
+| `paper` | `#e8f1f2` | 主文字 |
+| `muted` | `#8fa9b0` | 次要文字 |
+| `faint` | `#64838b` | 弱化文字 |
+| `flare` | `#ff8a4c` | **主操作色**（按钮、焦点环、进度条） |
+| `flare-deep` | `#e2703a` | hover |
+| `signal` | `#37d6a8` | 正常状态（薄荷绿） |
+| `warn` | `#f5c451` | 警告 |
+| `danger` | `#ff6b6b` | 错误 |
+| `sky` | `#6fb6ff` | 信息 |
+
+### 9.2 约定
+
+- **数据一律用 `.mono` / `.tabular`** —— 等宽 + `tabular-nums`，数字才会对齐
+- 面板容器用 `.panel` / `.panel-flat`，标题区用 `.panel-header` + `.panel-title`
+- 圆角统一 `--radius-panel: 14px`
+- 焦点环统一 `2px solid var(--color-flare)`
+- 字体族走 CSS 变量：`--font-sans` / `--font-display` / `--font-mono`
+
+Tailwind v4 的 `@source` 已声明扫描范围（含 `vendor` 里的分页视图和
+`storage/framework/views`），新增目录记得加进去，否则类名会被摇掉。
+
+---
+
+## 10. 对外接口契约
+
+### 10.1 订阅链接
+
+```
+GET /subscription/{sub_token}
+```
+
+| 情况 | 响应 |
+| --- | --- |
+| token 不存在 | 404 |
+| 账户不可用（停用 / 过期 / 流量用尽） | 200，body 是 `base64('')` |
+| 正常 | 200，body 是 base64 编码的换行分隔 `ss://` 列表 |
+
+响应头（两种情况都带）：
+
+```
+Content-Type: text/plain; charset=utf-8
+Subscription-Userinfo: upload=0; download=<used>; total=<limit>; expire=<ts>
+Profile-Update-Interval: 12          # 仅正常时
+```
+
+**不可用时返回 200 + 空 payload 而不是 4xx**，因为客户端把 4xx 当成"订阅失效"
+会弹错误，而空列表是客户端能安静处理的。
+
+`ss://` 链接格式（`SubscriptionLinkBuilder::link()`）：
+
+```
+ss://base64url(method:secret)@host:port#urlencode(node_name)
+```
+
+`base64url` = 标准 base64 把 `+/` 换成 `-_` 并去掉尾部 `=`。
+
+**令牌可以轮换**：`POST /subscription/rotate`（登录用户，只作用于自己）换掉 `sub_token`，
+旧地址立刻 404。只换令牌、不动 `secret`，所以客户端里已导入的节点在重新同步前仍然可用 ——
+这是有意的：`secret` 一换，所有客户端会同时断线。
+
+**限流** `throttle:60,1`：客户端按 `Profile-Update-Interval` 轮询，正常频率远低于此，
+但不能没有上限。
+
+### 10.2 流量上报
+
+```
+POST /api/nodes/{node}/traffic
+Authorization: Bearer <nodes.password>     （也接受 body 里的 token 字段）
+Content-Type: application/json
+throttle: 120 次/分钟
+X-Node-Id / 节点模型绑定按 id
+```
+
+请求体：
+
+```json
+{
+  "users": [
+    { "uuid": "…", "upload": 12345, "download": 67890 }
+  ]
+}
+```
+
+`upload` / `download` 是**字节增量**（delta），不是累计值。
+
+**上限**（都有测试）：
+
+| 限制 | 值 | 超限 |
+| --- | --- | --- |
+| 单次上报的账户数 | 1000 | 422 `users` |
+| 单账户单次的 `upload` / `download` | 1 TB | 422 `users.N.upload` / `.download` |
+
+上限不是洁癖：没有它们时，一个 1.44 MB、2 万条 uuid 的 payload 会让服务端绑定 2 万个
+参数、耗时 33 秒（单进程 `artisan serve` 下等于把整站拖死）；而
+`upload + download` 超过 PHP 整数范围会溢出成 float，MySQL 报
+`Out of range value for column 'traffic_used'` —— 500，并且**整批事务回滚**，
+同一批里其它账户的用量一起丢失。节点收到 500 通常会原样重试，计量就此停摆。
+
+uuid 查找按 500 一批分块（`chunk`），不要一次 `whereIn` 全部。
+
+响应：
+
+```json
+{ "accepted": 2, "bytes": 80235, "rejected": 0, "report_id": "<uuid>" }
+```
+
+行为细节：
+
+| 情况 | 结果 |
+| --- | --- |
+| 节点 `is_active = false` | 403 |
+| token 不匹配 | 401（`hash_equals` 定时安全比较） |
+| `uuid` 查不到对应用户 | 跳过，不算失败，计入 `rejected` |
+| 某条增量合计为 0 | 跳过，不写流水 |
+| 匹配成功 | 事务内 `increment('traffic_used')` + 插一条 `traffic_logs` |
+
+`rejected` 的口径是 **`去重后的 uuid 数 - 实际计入的 uuid 数`**，不是逐行计数。
+所以一个已知用户如果上报的 `upload + download` 为 0，也会被算进 `rejected` ——
+它表示"这条记录没有产生流量"，不表示鉴权失败。别把它当错误率看。
+（早期实现是「去重数 - 行数」，同一 uuid 出现两行时 `rejected` 会变成负数。）
+
+后台节点列表会直接展示 `report_url` 和 `report_token`，方便贴进节点配置；
+「重置」按钮会换一把 40 位新密钥（`POST /admin/nodes/{node}/rotate`），旧密钥立刻 401。
+
+### 10.3 节点接入：一条命令装好一台服务器
+
+后台「节点」页 → **安装新节点** → 填名称/分组/地区/端口/加密方式 → 拿到一条命令：
+
+```bash
+curl -fsSL https://你的面板/nodes/install/<token> | bash
+```
+
+**这条链路分三段，别混在一起看：**
+
+```
+① 面板生成令牌          POST /admin/nodes/provision
+                        只写 node_provision_tokens，【不建节点】
+
+② 节点服务器取脚本      GET /nodes/install/{token}
+                        返回一段 bash（见 NodeInstallScript），token 内嵌在脚本里
+                        令牌无效/过期/已用 → 404（不区分，避免探测）
+
+③ 脚本自报地址并注册    POST /api/nodes/register  {token, host?, country?}
+                        面板此刻才创建 node 行：host = 上报值或请求 IP
+                        返回 report_token / report_url / users_url / xray_api
+                        令牌当场作废（used_at + node_id）
+```
+
+**默认走一键安装，不填表**：后台主按钮是 `POST /admin/nodes/quick`，`NodeProvisioner::quickDefaults()`
+自己挑参数——端口从 `config('panel.node.port_base')` 起找第一个没被占用的，加密方式取
+`config('panel.node.default_method')`，名字是「节点 NN」，国家码先放 `XX`。运维只需要粘一条命令。
+
+国家由**节点自己**报：安装脚本里 `curl ipinfo.io/country`（3 秒超时，失败静默跳过），
+注册时若令牌还是 `XX` 就采纳，并把自动名改成「香港 · 03」这种可读名字
+（`CountryNames::zh()` 映射，序号取节点 id，删过节点也不会重号）。
+探测不到就保持「节点 NN」，后台随时可改——**没外网不能成为装不上节点的理由**。
+
+要精细控制（指定端口/加密方式/分组）时才展开「高级选项」，走 `POST /admin/nodes/provision`。
+
+**为什么不在第一步就建节点**：`nodes.host` 是必填列，而运营并不知道那台机器的公网 IP。
+让服务器自己上报是唯一不用手抄 IP 的做法；`host` 允许被脚本覆盖（`NODE_HOST=…`），
+因为 NAT 后面的机器看到的请求 IP 是出口地址。
+
+**脚本装了什么**（`app/Services/NodeInstallScript.php`）：
+
+| 组件 | 说明 |
+| --- | --- |
+| Xray | 先跑官方 `install-release.sh`，失败则按架构直接下 release zip（`XRAY_VERSION` 可覆盖） |
+| `/usr/local/etc/xray/config.json` | **由 agent 写入**，内容来自面板下发的 `xray_config`（见 10.4） |
+| `/usr/local/bin/aero-node-agent.sh` | 60 秒一轮：拉配置 → 变了就校验+重启 Xray → 采集流量 → 上报 |
+| `/etc/aero-node/agent.env` | 运行期密钥，600 权限 |
+| `aero-node.service` / `xray.service` | systemd 常驻 |
+
+**令牌规则**（改动时别破坏）：
+
+- 2 小时过期、一次性。`isUsable()` 同时判 `used_at` 与 `expires_at`。
+- 兑换走事务 + `lockForUpdate()`，两个并发请求只能有一个建出节点。
+- 面板把运营填的名称写进脚本的**单引号**里，所以 `singleQuoteSafe()` 直接删掉引号
+  而不是转义——`curl … | bash` 里任何引号逃逸都是远程代码执行。
+
+**三个生产向的细节**（都是踩过或差点踩的）：
+
+| 细节 | 做法 | 不做会怎样 |
+| --- | --- | --- |
+| 面板必须 HTTPS | 脚本开头按 `PANEL_URL` 前缀判断，非 https 直接 `die`，除非显式 `ALLOW_INSECURE=1` | 安装令牌和上报密钥明文过网 |
+| 内核下载源可换 | 三个源从 `config/panel.php` 的 `node.*` 注入脚本，运行时还能用同名环境变量覆盖 | GitHub 不通的服务器直接装不上 |
+| 重启失败要回滚 | 重启前备份 `.bak`，`systemctl restart` 后 `sleep 2` 再看 `is-active`，没起来就还原 | 配置通过 `-test` 但绑定失败（端口被占）时节点静默变黑，面板只显示「离线」 |
+
+**agent 不写配置逻辑**：面板下发的是**成品配置**（`NodeConfigBuilder` 生成、有单测），
+agent 只负责 `jq '.xray_config' > tmp` → `xray run -test` → `mv` → `systemctl restart xray`。
+配置校验失败就保留旧配置，节点不会因为一次坏下发而整台掉线。
+
+> 为什么用 restart 而不是热加载：Xray 改 inbound 用户要走 `xray api adu/rmu`，
+> 那是又一条要维护的路径；restart 只在 revision 变化时发生（通常几分钟一次），
+> 换来的是"配置正确"这件事只在一个地方实现。
+
+**安装完会打印面板记录的地址**：CDN / 反向代理后面节点会把自己上报成代理 IP，
+这一行是唯一能当场发现的地方（后台同时会给内网地址打「内网地址」标记）。
+
+### 10.4 账户下发：`GET /api/nodes/{node}/users`
+
+agent 每分钟轮询一次，鉴权用节点自己的 `password`（bearer）。响应：
+
+```json
+{
+  "revision": "<sha1(xray_config)>",
+  "accounts": 12,
+  "xray_api": "127.0.0.1:10085",
+  "users": [{ "uuid": "…", "email": "…" }],
+  "xray_config": { "…": "完整 Xray 配置，直接落盘" }
+}
+```
+
+| 要点 | 说明 |
+| --- | --- |
+| `revision` | 覆盖**整个配置**的哈希，所以改端口/改加密方式也会触发节点重载 |
+| `accounts` | 只统计 `canConnect()` 的账户：停用、过期、流量用尽的一律不下发 |
+| `xray_config` | `stats` + `policy.levels.0.statsUser*` 是**按用户计量**的前提，缺了就只有总量 |
+| 心跳 | 每次轮询都写 `nodes.last_seen_at`，后台的「在线」读它（3 分钟窗口） |
+| 节点停用 | 403，agent 保留旧配置继续跑，但面板不再给它账户 |
+| **ETag / 304** | 响应的 `ETag` 就是 `"revision"`；agent 回传 `If-None-Match`，没变化时拿 304 + 空 body。**304 分支里也写心跳**——没事可做的节点仍然是活的 |
+
+> 304 省的是带宽和 agent 的 CPU，**不是**面板的查询：面板仍会构建一次配置才能算出
+> revision。用户量上到几万时，正确做法是把 `NodeUserDirectory::payload()` 的结果按
+> 节点缓存几十秒（代价是最多延迟一个轮询周期），现在没做是刻意的取舍。
+
+**账户是怎么筛的**（`NodeUserDirectory`）：
+
+```
+node 没挂任何套餐  → 全部可连接账户
+node 挂了套餐      → 只下发"当前套餐包含这条线路"的账户
+```
+
+"当前套餐"取该用户最新一条 `status=paid` 且未过期的订单（与 `activePlanName()` 同口径），
+没有套餐的账户不会被下发到**已划线路**的节点上——它本来也没有权益。
+
+### 10.5 套餐划分线路
+
+`plans` 与 `nodes` 是多对多（`node_plan`），后台套餐表单里的「可用线路」勾选框就是它。
+订阅端（`SubscriptionLinkBuilder::eligibleNodes()`）按同一规则过滤：
+
+```
+用户当前套餐有勾选线路 → 只输出这些
+套餐没勾选 / 用户没有套餐 → 输出全部启用节点（升级前的行为）
+```
+
+**空勾选不是"没有线路"**，是"没划线路"。这条回落是刻意的：升级后所有历史套餐都是空集，
+如果按严格语义处理，全体老用户会在升级那一刻同时失去所有线路。
+
+### 10.6 更新站：独立部署，面板只是客户端
+
+**更新站不在面板里**。它是仓库里的 `updates-site/`，一个纯静态站点：`publish.php`
+把包、清单、页面一次性生成出来，运行时不需要 PHP，因此也没有动态接口可攻击。
+
+发布由 `.github/workflows/release.yml` 自动完成：推 `v*` tag → 跑测试 → 打发布包 →
+生成更新站 → 部署 GitHub Pages → 附一份到 Release。
+
+```
+updates-site/
+├── publish.php        发布工具
+├── releases/          发布包 zip（CI 生成，不入库）
+├── api/latest.json    ← 面板轮询的就是这个（静态文件）
+└── index.html         ← 更新站页面（静态生成）
+```
+
+**版本号只有一个来源**：仓库根的 `VERSION`。工作流把 tag 写进去，`config/panel.php`
+从它读，`publish.php` 也用同一个数字。所以包和清单不可能对不上——这是刻意设计的，
+否则「面板说自己是 1.0.0、清单说 1.0.1」会导致面板永远认为自己已是最新。
+
+面板侧只做客户端，三件事：
+
+| 动作 | 实现 |
+| --- | --- |
+| 记住更新站地址 | `Setting::get('update_manifest_url')`，**后台可改**；`.env` 的 `PANEL_UPDATE_MANIFEST` 只作默认值 |
+| 比对版本 | `PanelUpdater::check()`：`version_compare(latest, current, '>')`，**同版本不算更新** |
+| 应用更新 | `download()` → `apply()`，见 10.7 |
+
+清单格式（`api/latest.json`）：
+
+```json
+{
+  "version": "1.1.0",
+  "released_at": "2026-12-05T10:00:00+08:00",
+  "notes": "新增：系统更新页",
+  "download_url": "https://…/releases/aero-panel-1.1.0.zip",
+  "sha256": "…",
+  "min_php": "8.3",
+  "panel": "Aero Panel"
+}
+```
+
+| 要点 | 说明 |
+| --- | --- |
+| 地址存 settings | 换更新站不该要求登服务器改 `.env` 再 `config:cache` |
+| `min_php` | 本机 PHP 太旧时**在下载前就停**：不然覆盖完才发现语法错误，站点直接白屏 |
+| 无鉴权 | 更新站要能被一队面板轮询，加登录就没人能用 |
+| `--notes-file` | Windows 控制台是 GBK，中文 `--notes` 会变乱码；`publish.php` 校验 UTF-8 并拒绝坏字节 |
+
+### 10.7 应用更新时的顺序（别调换）
+
+`PanelUpdater::apply()` 的顺序是有讲究的：
+
+```
+1. 归档必须在 staging 目录内（realpath 前缀比较）   ← 否则 ../ 就能覆盖任意文件
+2. 必须含 artisan 与 app/                          ← 挡掉"随便一个 zip"
+3. sha256 复核                                     ← 不符就中止，一个文件都不动
+4. 备份 app/ config/ routes/ resources/ database/ public/
+5. 解压到 staging/staging-<ts>/ 后逐文件覆盖        ← 跳过 .env*、storage/、node_modules/、release/
+6. migrate --force → optimize:clear
+```
+
+备份放在**覆盖之前**：反过来的话，第 5 步中途失败就没有可回滚的东西了。
+`set_time_limit(0)` 是必须的——含 `vendor` 的包近七千个文件，30 秒的默认上限会把请求砍在中间，
+留下一个一半新一半旧的站点。
+
+---
+
+## 11. 测试
+
+### 11.1 现状
+
+**206 个用例 / 992 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；本轮新增用例只跑过 SQLite）。
+
+```bash
+php artisan test --compact          # 全量
+php artisan test --filter=InstallerTest
+vendor/bin/phpunit tests/Feature/PanelFlowTest.php
+```
+
+| 文件 | 用例 | 覆盖 |
+| --- | --- | --- |
+| `Feature/PanelFlowTest.php` | 44 | 业务主线：注册、登录、下单、支付、续费、订阅、后台 CRUD、权限、限流、对外口径、免费套餐领取上限、订单二次发放、停用账户吊销会话 |
+| `Feature/NodeProvisioningTest.php` | 36 | 生成安装命令（按访问域名生成，不用 `APP_URL`）、令牌过期/复用/不可探测、脚本内容与引号逃逸、HTTPS 守卫排在注册之前、内核镜像源可配、注册建节点、上报 IP 与 `NODE_HOST`、账户下发只含可连接账户、按套餐筛账户、revision 稳定性、ETag/304（304 仍算心跳）、心跳、内网地址标记、节点页在线态、一键安装免参数、端口自动避让、上报国家改名、令牌自带国家码不被覆盖、非法国家码 |
+| `Feature/PanelUpdateTest.php` | 16 | 更新源地址存 settings 且压过 `.env`、后台保存/清空/非法 URL、按保存的地址发请求、新版本判定、同版本不更新、上游 500、`min_php` 太新时拒绝、staging 外归档被拒、sha256 不符、非管理员 403 |
+| `Feature/InstallerTest.php` | 18 | 安装器校验、指纹、锁、CSRF、版本下限、环境未就绪拒绝提交 |
+| `Feature/AdminFormsTest.php` | 14 | 后台改用户不清空未提交字段、搜索通配符与长度、金额上限、`activePlanName` 过期判定 |
+| `Feature/InstallerHardeningTest.php` | 14 | 令牌不被陌生人覆盖、可见的 `site_url`、半装识别与重建、打包校验失败即非零退出、发布包排除表、切库后重建缓存驱动 |
+| `Feature/TrafficReportTest.php` | 10 | 上报鉴权、累加、跳过未知 uuid、重复 uuid、批量与单值上限、异常粒度 |
+| `Feature/AbuseLimitsTest.php` | 6 | 注册/下单/订阅轮询限流、未安装时 API 返回 503、亚字节格式化、订单号碰撞重试 |
+| `Feature/PlanNodeAssignmentTest.php` | 7 | 订阅只输出套餐线路、空勾选回落全部、无套餐账户、只挂停用节点、后台勾选与清空、非法 node_id、套餐页可选项 |
+| `Feature/ReportingTest.php` | 5 | 30 天曲线按天求和、曲线与合计一致、展示时区分桶、`recorded_on` 时区、空账户 |
+| `Feature/InstallerResumeTest.php` | 5 | 断点续装的三种分支 |
+| `Unit/NodeConfigBuilderTest.php` | 4 | 每个账户一个 client、`stats`/`policy` 编码成对象而非数组、API 只听 127.0.0.1、空账户仍生成合法配置 |
+| `Feature/InstallerRecoveryTest.php` | 3 | 半成品库的识别与清理 |
+| `Feature/TokenRotationTest.php` | 3 | 节点上报密钥轮换、订阅令牌轮换、不能重置他人令牌 |
+| `Unit/FormatTest.php` | 3（13 个数据提供用例） | 字节/容量格式化，含整百、整千等边界 |
+| `Unit/EnvFileTest.php` | 4 | `.env` 转义（含 `$`、`"`、`\`、换行） |
+| `Unit/ExampleTest.php` / `Feature/ExampleTest.php` | 各 1 | 框架自带 |
+
+### 11.2 测试环境的锁
+
+`tests/TestCase.php` 在 `setUp()` 里往 `storage/framework/testing/install.lock`
+写一个**带本机指纹**的锁，并把 `panel.install_lock` / `panel.env_path` /
+`panel.install_token` 指到 testing 目录。
+
+**不写指纹会导致全部用例被重定向到 `/install`** —— 因为 `isInstalled()`
+认不出这个锁是本机的。改 `TestCase` 时别把这行删了。
+
+测试**永不触碰**真实的 `storage/app/install.lock`。
+
+### 11.3 换数据库跑
+
+SQLite 是 `phpunit.xml` 里的默认值。要验证 MySQL：
+
+**Linux / macOS（bash）**
+
+```bash
+# MySQL 5.7
+DB_CONNECTION=mysql DB_HOST=127.0.0.1 DB_PORT=3307 \
+DB_DATABASE=aero57f DB_USERNAME=sspanel DB_PASSWORD=sspanel \
+vendor/bin/phpunit
+```
+
+**Windows（PowerShell）** —— 本项目的主要开发环境是 Windows，
+前缀写法要换成 `$env:`，且**必须在同一条命令里**：
+
+```powershell
+$env:DB_CONNECTION='mysql'; $env:DB_HOST='127.0.0.1'; $env:DB_PORT='3307'
+$env:DB_DATABASE='aero57f'; $env:DB_USERNAME='sspanel'; $env:DB_PASSWORD='sspanel'
+& D:\TZZ\tools\php84\php.exe vendor\bin\phpunit
+```
+
+> **陷阱**：`pwsh` 工具的每次调用都是**全新的进程**，环境变量不跨调用保留。
+> 设完变量后另起一次调用再跑测试，它会悄悄落回 `.env` 里的 SQLite，
+> 让你以为测的是 MySQL 其实不是。变量和命令必须写在同一次调用里。
+
+`phpunit.xml` 里的 `<env>` 会被真实环境变量覆盖，所以上面两种写法都有效。
+`RefreshDatabase` 会自己建表，库需要预先存在且有权限。
+
+### 11.4 写测试的约定
+
+- 用 `RefreshDatabase` 隔离；删表类用例**必须**用它，否则污染后续用例
+- 优先测**行为与失败路径**，不要为了覆盖率造用例
+- 权限边界一定要有对应用例（非管理员 403、不能付别人的单、不能删自己）
+- 断言"数据不造假"这类约束时，直接断言 props 里的数值，不要断言 HTML
+- **同一测试里多次请求要清 guard 缓存**：`$this->app['auth']->forgetGuards()`。
+  一个测试内的多个请求共享同一个应用实例，`SessionGuard` 会把第一次解析出的 User
+  缓存在内存里；不清理的话，"在库里停用账户 → 下一个请求应该被踢"这种用例会
+  假通过（拿到的还是旧的 active 实例）。真实请求是独立进程，不会有这个缓存。
+- **证明测试能抓住缺陷**：修完一处后，把修复临时改回去（或用 `edit` 把重试次数改成 1），
+  确认对应用例确实变红，再改回来。只跑一遍绿是不够的 —— 断言写松了照样绿。
+  改回来务必用 `edit` 而不是 `Get-Content | Set-Content`：后者在 Windows PowerShell 下
+  按 ANSI 读写，会把文件里的中文写坏（本项目真的发生过）。
+- **并发在 SQLite 上测不了**：`lockForUpdate()` 是空操作。能测的是"读的是库里的当前值
+  而不是调用方手里的陈旧模型"，真正的并发行为要在 MySQL 上验证。
+- **在用例里做 DDL（`Schema::drop` / `create`）必须自己收尾**：MySQL 的 DDL 会隐式提交，
+  `RefreshDatabase` 的事务包不住它，框架发现 PDO 不在事务里就会把"已迁移"标记清掉，
+  下一个用例于是重跑 `migrate:fresh`，撞上上一个用例留下的表。
+  `InstallerHardeningTest` 里删 `migrations` 的那个用例就是按这个套路先快照、`finally` 里还原。
+  这个坑只在 MySQL 上出现，SQLite 的 DDL 是事务性的，本地全绿也说明不了问题。
+- 时间相关的用例用 `$this->travelTo()` 固定时刻，不要依赖真实时钟。
+
+---
+
+## 12. 打包发布
+
+```bash
+php artisan panel:package                    # 不含 vendor
+php artisan panel:package --with-vendor      # 含 vendor，目标机无需 Composer
+php artisan panel:package --dev              # 连测试文件一起打
+php artisan panel:package --output=/tmp/x.zip
+```
+
+产物落在 `release/`，约 **9 MB / 6900 个文件**（含生产 `vendor`）。
+
+### 12.1 `--with-vendor` 只打生产依赖
+
+`--with-vendor` 不会直接拷贝本机 `vendor` —— 它会在临时目录里用
+`composer install --no-dev --no-scripts` 重新装一份，再打进包里。
+找不到 composer 时退回拷贝本地 `vendor`，但会打印警告。
+
+这不是为了省体积（虽然确实从 18 MB 降到 9 MB），而是因为**开发依赖会让线上 500**：
+
+`laravel/boost` 的 `BoostServiceProvider` 是自动发现的，它调用 `AgentDetector`，
+后者用没有 `@` 的 `file_exists('/opt/.devin')` 探测系统路径。在 `open_basedir`
+下这句话就是致命错误 —— 而且是在**每一个请求**的启动阶段。
+
+`PackageRelease::FORBIDDEN_VENDOR_PATHS` 列出这些包，`verifyArchive()`
+打包后会逐个检查，**命中即判定打包失败**（`error()` + `return self::FAILURE`，
+不再只是 warning —— 一条警告很容易在滚动的输出里被忽略）：
+
+```
+vendor/laravel/boost        vendor/laravel/agent-detector
+vendor/phpunit              vendor/laravel/pint
+vendor/fakerphp             vendor/mockery
+vendor/nunomaduro/collision
+```
+
+> `nunomaduro/termwind` **不能**排除：它是框架自己的生产依赖。
+> 所以规则精确到 `nunomaduro/collision`，不是整个 `nunomaduro`。
+
+**校验失败必须让命令失败。** `verifyArchive()` 返回 `bool`，`handle()` 在它为 `false` 时
+返回非零退出码，且"归档已生成"这句成功文案只在校验通过后才打印 —— 以前缺
+`vendor/autoload.php` 也照样打印成功、`exit 0`，运维上传后才发现装不了。
+
+`vendor/autoload.php` 只在 `--with-vendor` 时算关键文件（`verifyArchive($path, $expectsVendor)`），
+否则"不带 vendor、由目标机自己 composer install"这种文档里写明的模式会永远失败。
+
+**排除规则**在 `config/panel.php` 的 `release.exclude`，其中这几条是安全底线，
+不要删：
+
+```
+.env                          带的是本机数据库密码
+.env.backup
+database/database.sqlite      开发机的 SQLite 库：演示账户、密码哈希、会话记录
+.phpunit.result.cache         测试缓存，曾漏进包里
+storage/app/install.lock      会让目标机 /install 直接 404
+storage/app/installer.token
+storage/framework/testing     测试锁
+storage/logs/*
+bootstrap/cache/*.php         陈旧缓存会让新 .env 不生效
+```
+
+**只给开发用的东西也不该进包**（不是安全问题，是噪音与体积）：
+
+```
+.mcp.json  boost.json  AGENTS.md  CLAUDE.md      AI/工具链配置
+docs/  deploy/                                  面向仓库读者，不是运行时依赖
+start.ps1  phpunit.xml
+```
+
+刻意**保留**的：`install.sh`（README 把它作为命令行安装路径）、`public/build`、
+`vendor`、`resources`、`routes`、`.env.example`。
+
+> `--dev` 对 `tests/` 与 `phpunit.xml` 优先于排除表 —— 所以把 `phpunit.xml` 写进
+> `release.exclude` 不会让 `--dev` 打不出测试文件。
+
+打包器用 `Finder::ignoreDotFiles(false)`，否则 `.env.example` 会被漏掉 ——
+安装器要靠它做 `.env` 模板。
+
+**改完安装器/前端后必须重新打包并解压实测**，因为发布包里缺文件的问题在
+源码目录里永远复现不出来。
+
+### 12.2 环境变量速查（本地开发）
+
+`phpunit.xml` 覆盖测试；`.env` 管本地；安装器**只写**下面这些键：
+
+```
+APP_NAME APP_ENV APP_KEY APP_DEBUG APP_URL APP_LOCALE LOG_LEVEL
+DB_CONNECTION DB_HOST DB_PORT DB_DATABASE DB_USERNAME DB_PASSWORD
+SESSION_DRIVER CACHE_STORE QUEUE_CONNECTION
+```
+
+其余键从 `.env.example` 原样保留。`EnvFile::render()` 只覆盖它认识的键，
+并会补齐模板里没有的键。
+
+---
+
+## 13. 开发约定与真实踩过的坑
+
+### 13.1 代码风格
+
+```bash
+vendor/bin/pint --format agent
+```
+
+- 控制结构**一律**带花括号，单行也要
+- 方法必须有返回类型和参数类型
+- 构造器用属性提升；没有依赖就不要写空构造器
+- 优先 PHPDoc 而不是行内注释；行内注释只留给"为什么"
+
+### 13.2 数据不造假的实现方式
+
+`SiteStats::summary()` 是唯一的对外数字来源。要加一个新指标：
+
+1. 加进 `SiteStats::summary()`，从数据库算
+2. 在 `Home.vue` / `Login.vue` 的 props 里消费
+3. 补一条"数据变则页面变"的测试
+
+不要在前端写默认值兜底（`props.stats.total_users || 18432` 这种），
+`|| 0` 才是对的。
+
+### 13.3 已经踩过的坑
+
+| 现象 | 原因 | 正确做法 |
+| --- | --- | --- |
+| `artisan serve` 在安装时"崩溃" | 安装器改 `.env`，serve 检测到变更自动重启 | 正常。测安装器用 `php -S 127.0.0.1:8057 -t public public/index.php` |
+| 启动的服务连到了错误的库 | 环境变量**不跨 shell 调用**保留，落到 `.env` | 直接改 `.env`，或用 `-d` / 前缀同一条命令 |
+| PowerShell 写的 JSON 解析失败 | `Set-Content -Encoding UTF8` 加 BOM | 用 `[IO.File]::WriteAllText(..., UTF8Encoding($false))`；代码侧已容忍 BOM |
+| 5.7 上 `SET SESSION innodb_large_prefix` 报 1229 | 这是 GLOBAL 变量 | `SET GLOBAL`，或写进 `my.ini` |
+| 5.7 上迁移报 1071 索引过长 | 767 vs 3072 字节 | 见 §2.4 |
+| 全新上传的站点 `/install` 404 | 目录里带着开发机的 `install.lock` | 删掉它；已加指纹机制防止复发 |
+| 安装超时后无法重试 | 半成品 schema | `hasPartialSchema()` 已自动清理，见 §7.4 |
+| 安装报 `is_readable(): open_basedir restriction in effect` | 探测 `/etc/machine-id` 没加 `@` | 见 §7.3；任何出站探测都要 `@` |
+| 线上每个请求都 `file_exists(): open_basedir` | 发布包带进了 `laravel/boost` | 用 `panel:package --with-vendor` 重打，见 §12.1 |
+| 前端改了线上没变 | 忘了 `npm run build` | 构建产物是提交进仓库的 |
+| `pint --dirty` 失败 | 没有 git 仓库时无 `--dirty` 语义 | 用 `vendor/bin/pint --format agent` |
+| 打包时找不到 composer | `composer` 不在 PATH | 设 `COMPOSER_BINARY` 指向 `composer.phar` |
+| 后台「节点」页整页空白，控制台无报错弹窗 | 上报面板的 `<tr v-if="reportingId === node.id">` 是 `v-for` 那一行的**兄弟**节点，`node` 越出作用域，首次渲染即 `TypeError`，组件整棵渲染失败 | 同一节点的多行必须用 `<template v-for="node in nodes" :key="node.id">` 包起来；改完用 `node -e` 跑一遍 `@vue/compiler-sfc` 的 `prefixIdentifiers` 编译，检查是否还有 `_ctx.<循环变量>` |
+| 控制台显示"已用 46 GB / 共 2 GB，剩余 154 GB" | `Format::bytes()` 无条件 `rtrim(..., '0')`，把 100 GB 的整数位也啃掉了（`"100"` → `"1"`） | 只在小数位存在时才 trim；`Unit/FormatTest` 覆盖整百/整千 |
+| 未登录也能打出 500：`email[]=x` | `(string) $request->input('email')` 对数组抛 `Array to string conversion`，且崩在限流计数之前 | 取键前 `is_string()` 判断；后台搜索的 `q` 是同一类坑 |
+| 免费套餐能无限领 | 免费套餐建单即发货，但没有"每账户一次"约束：每次领都把 `traffic_used` 归零、把周期往后叠 | 事务内先 `lockForUpdate()` 锁账户，再查同套餐是否已有 paid 单 |
+| 后台把订单改回 `pending` 再改 `paid`，周期发了两次 | 用 `status` 判断"是否已发货"，而回退会把 `paid_at` 抹掉 | 用 `starts_at !== null` 作为"已发货"标记，且不再清空 `paid_at` |
+| 并发两笔订单只加了一个周期 | 发货读的是调用方手里的**陈旧** User 模型 | `PlanActivation::activate()` 在事务内 `lockForUpdate()` 重读，见 §6.5 |
+| 30 天曲线比"合计"少一大截 | `keyBy(recorded_on)` 只留当天最后一条 | 按日 `groupBy` 求和，见 §5.4 |
+| 本地 00:00–08:00 的"今日流量"是昨天的 | 日/月分桶用了 UTC | 分桶用 `config('app.display_timezone')`，存储仍 UTC，见 §5.4 |
+| 发布包缺 `vendor/autoload.php` 但命令 `exit 0` | `verifyArchive()` 只 `warn()` | 校验失败要 `return self::FAILURE`，见 §12.1 |
+| 陌生人打开一次 `/install` 就让运维的表单失效 | 每次渲染都重铸令牌 | 已存在非空令牌就原样返回，见 §7.1 |
+| 节点装好但每个账户都报 0 流量 | Xray 配置里 `"stats": {}` 写成 `[]`、`policy.levels` 的 `"0"` 变成数组 | PHP 里用 `(object)` 转换，`Unit/NodeConfigBuilderTest` 断言编码后的文本，见 §10.4 |
+| 节点脚本里 `apt-get` 卡住、后面的命令全没跑 | 脚本本身是从 stdin 喂进来的（`curl … \| bash`），交互式 apt 把剩余脚本吃掉了 | 所有包管理调用都 `< /dev/null`，见 §10.3 |
+| 安装命令执行后报「令牌无效」，但后台显示还有 55 分钟 | 注册成功返回 **201**，脚本只匹配了 200 | `case "$CODE" in 200\|201)`，见 §10.3 |
+| 节点上报偶发丢一段用量 | `statsquery -reset` 先清零再 POST，POST 失败即永久丢失 | 先落 TSV 缓冲（`spool.tsv`），POST 成功才清空，见 §10.3 |
+| 发布包安装到最后一步报 `Database file at path […/database.sqlite] does not exist` | `AppServiceProvider::boot()` 里的 `RateLimiter::for()` 会解析 cache manager，构造 database 缓存驱动时默认连接还是 sqlite 兜底；安装器随后切到 MySQL，这个驱动仍绑着 sqlite，`Setting::put()` 的 `Cache::forget()` 就打到了不存在的 SQLite 文件 | `configureDatabase()` 把 `cache.stores.database.connection` 钉成 mysql 并 `Cache::forgetDriver('database')`。**源码目录里 `database.sqlite` 存在，这条 delete 会"成功"打在错的库上，所以永远复现不出来**——只有解压发布包实测才暴露 |
+
+### 13.4 不要做的事
+
+- ❌ 在首页/登录页写死数字
+- ❌ 改已提交的迁移文件（用新迁移）
+- ❌ 在安装器路径上依赖 session / Cookie / 数据库 / Blade 继承
+- ❌ 对项目目录之外的路径做**未加 `@`** 的文件探测（open_basedir 会 500）
+- ❌ 删 `release.exclude` 里的 `.env` / `database.sqlite` / `install.lock` 条目
+- ❌ 新增数据表却忘了更新 `APPLICATION_TABLES`（以及 `hasPartialSchema()` 里的迁移名）
+- ❌ 只改源码不重新打发布包就交付
+- ❌ 改 `config('app.timezone')`（会把库里所有时间戳整体平移，见 §5.4）
+- ❌ 在"读-判断-写"的路径上不加事务/行锁，或把锁顺序写成「用户 → 订单」（见 §6.5）
+- ❌ 用 `status` 判断订单是否已发货（用 `starts_at`，见 §6.2）
+- ❌ 对 `$request->input()` 直接 `(string)` 强转（可能是数组，见 §6.4）
+- ❌ 新增会写数据的路由却不给限流（见 §6.4）
+- ❌ 把运营输入直接拼进 `curl … | bash` 的脚本而不先删引号（见 §10.3）
+- ❌ 在节点端（bash）里实现配置逻辑：配置由 `NodeConfigBuilder` 生成，agent 只搬运
+
+---
+
+## 14. 已知边界
+
+诚实记录，避免误以为已支持：
+
+| 项目 | 状态 |
+| --- | --- |
+| 支付 | **模拟**。点确认即置为已支付并发流量，未接任何网关 |
+| 工单 | 表 + 模型 + 关系已就绪，**没有用户端页面和路由** |
+| 节点延迟探测 | **没有**。只有 `nodes.load` 这个人工/外部写入的负载值 |
+| 流量自动重置 | 有 `traffic_reset_at` 字段，**没有调度任务**去执行重置；买套餐时才会清零 |
+| 邀请奖励 | 只记录 `referred_by` 和统计人数，**没有返利逻辑** |
+| MariaDB | 代码对 MariaDB 走"版本一律放行"分支，**但未实测** |
+| PHP 8.5 | 未测试。已验证 8.4.13 |
+| 多语言 | 界面固定中文，`APP_LOCALE=zh_CN`；未做 i18n 抽取 |
+| 队列 | 表已建、`QUEUE_CONNECTION=database`，但**没有 Job 类** |
+| 退单 / 退款 | **没有**。把已付订单改成 `cancelled` 不会回收已发的周期与配额，也不会退钱 |
+| 上报幂等 | **没有**。`report_id` 每次新生成、不校验，节点重放同一批会重复计费 |
+| 上报的身份 | 节点密钥是共享 bearer token，**不区分**"哪个节点上报的"；节点被删后旧密钥立即失效 |
+| 订阅令牌 | 可轮换，但**不能设置有效期**；`secret`（SS 密码）没有单独的轮换入口 |
+| 纯账号维度限流 | **没有**。登录/注册的两个桶都含 IP，因此不存在"锁死某个账号"的攻击面，也意味着单一 IP 的分布式猜测只能被 IP 桶挡住 |
+| 时区 | 存储 UTC、分桶用展示时区；切换前写入的 `recorded_on` 是 UTC 日期，历史有一天错位（见 §5.4） |
+| SQLite 上的 `LIKE` 转义 | 后台搜索用 `\%` / `\_`，MySQL 语义正确；SQLite 无 `ESCAPE` 子句时 `\` 是普通字符，所以本地测"搜索 `%`"会偏严（生产是 MySQL，不受影响） |
+| 发布包体积 | 约 9 MB，整包替换，没有增量更新 |
+| 节点端操作系统 | **只支持 Linux + systemd**（apt / dnf / yum）。Alpine、无 systemd 的容器、Windows 都不支持 |
+| 节点端内核 | **只有 Xray**。ss-libev / ss-rust 没有按用户统计，装上也报不出用量 |
+| 节点端加密方式 | 面板用 `users.secret`（32 位随机串）当密码，所以 **`2022-blake3-*` 系列会起不来**（Xray 要求 base64 密钥）。可用：`aes-256-gcm` / `aes-128-gcm` / `chacha20-ietf-poly1305` |
+| 节点重载 | 变更时 `systemctl restart xray`，有 1 秒级中断；没有走 `xray api` 热增删用户。重启后会校验 `is-active`，没起来就回滚上一份配置 |
+| 节点自报地址 | 取请求 IP，容器/NAT/CDN 后面可能上报私网地址；用 `NODE_HOST=…` 覆盖，后台会给内网地址打标记 |
+| 节点端外网依赖 | 安装脚本要能访问 Xray 的下载源。GitHub 不通时用 `PANEL_XRAY_*`（见 `.env.example`）指向镜像，或用 `XRAY_VERSION` + `XRAY_DOWNLOAD_BASE` 环境变量覆盖 |
+| 节点健康 | 只有 `last_seen_at` 心跳，**没有** CPU/连接数/延迟采集，也没有离线告警 |
+| 节点删除 | 删掉节点行后，那台机器上的 agent 会持续 401/403 并无限重试，**不会自停**；要手动 `systemctl disable --now aero-node` |
+| 一台机器多节点 | **不支持**：`/etc/aero-node`、`aero-node.service`、Xray 的 10085 端口都是单实例的 |
+| 更新的回滚 | **手工**：自动备份到 `storage/app/updates/backup-*.zip`，但没有"一键回滚"按钮，也没做覆盖失败后的自动还原 |
+| 更新的完整性 | 只校验 **SHA-256**（清单里给）。没有签名验证，所以更新源被拿下就等于能推任意代码——更新源必须是你自己的机器 |
+| 更新的删除 | 覆盖是"只增不减"：新版本删掉的文件不会被清理，残留文件通常无害，但不要指望更新后目录和发布包完全一致 |
+| 更新期间的可用性 | 覆盖近七千个文件期间面板会短暂不可用，没有维护模式自动切换 |
+| 更新的并发 | 没有加锁：两个管理员同时点"立即更新"会互相踩。单人运维场景够用 |
+| 更新站 | 是仓库里的独立目录 `updates-site/`，**不随面板发布包一起发**（面板是客户端，不需要它） |
+| 节点国家识别 | 靠节点自己 `curl ipinfo.io/country`（3 秒超时）。内网机或屏蔽了该域名的机器会保持 `XX`，需要手工改 |
+
+未做的事不要写成"已支持"。如果要补，建议顺序：节点延迟探测 → 流量重置调度 →
+工单 UI → 真实支付。
+
+---
+
+## 15. 相关文件索引
+
+| 想改什么 | 去哪个文件 |
+| --- | --- |
+| 首页展示内容 | `app/Http/Controllers/HomeController.php` + `resources/js/Pages/Home.vue` |
+| 对外数字口径 | `app/Support/SiteStats.php` |
+| 套餐/下单/支付 | `app/Http/Controllers/PlanController.php` |
+| 订单发货（权益与周期） | `app/Services/PlanActivation.php` |
+| 订单状态机（后台改单） | `app/Http/Controllers/Admin/OrderController.php` |
+| 订阅链接生成 | `app/Services/SubscriptionLinkBuilder.php` |
+| 订阅接口响应 | `app/Http/Controllers/SubscriptionController.php` |
+| 重置订阅令牌 | `app/Http/Controllers/SubscriptionTokenController.php` |
+| 节点上报密钥轮换 | `app/Http/Controllers/Admin/NodeController.php`（`rotate()`） |
+| 流量上报 | `app/Http/Controllers/Api/TrafficReportController.php` |
+| 节点安装命令 / 令牌 | `app/Services/NodeProvisioner.php` + `Admin\NodeController::provision()` |
+| 节点安装脚本（bash） | `app/Services/NodeInstallScript.php` |
+| 节点下发的 Xray 配置 | `app/Services/NodeConfigBuilder.php` |
+| 节点账户列表 | `app/Services/NodeUserDirectory.php` + `Api\NodeUserListController.php` |
+| 套餐划线路 | `Admin\PlanController` + `resources/js/Pages/Admin/Plans/Index.vue` |
+| 一键安装节点 | `NodeProvisioner::quickDefaults()` + `Admin\NodeController::quickProvision()` |
+| 国家码 → 中文名 | `app/Support/CountryNames.php` |
+| 更新逻辑（下载/备份/覆盖） | `app/Services/PanelUpdater.php` |
+| 更新站（独立静态站） | `updates-site/publish.php` + CI 生成的 `api/latest.json`、`index.html` |
+| 自动发版 | `.github/workflows/release.yml`（tag → 包 → Pages → Release） |
+| 版本号 | 仓库根 `VERSION`，由工作流从 tag 写入 |
+| 后台更新页 | `app/Http/Controllers/Admin/UpdateController.php` + `resources/js/Pages/Admin/Updates/Index.vue` |
+| 版本号与更新源 | `config/panel.php` 的 `version` / `update`，见 §10.6 |
+| 安装流程 | `app/Support/Installer.php` |
+| 安装页外观 | `resources/views/installer.php` |
+| `.env` 写法 | `app/Support/EnvFile.php` |
+| 路由与限流 | `routes/web.php` / `api.php` / `install.php` |
+| 限流键与阈值 | `app/Providers/AppServiceProvider.php` |
+| 中间件顺序 | `bootstrap/app.php` |
+| 停用账户的会话吊销 | `app/Http/Middleware/EnsureUserIsActive.php` + `User::revokeSessions()` |
+| 打包规则 | `config/panel.php` + `app/Console/Commands/PackageRelease.php` |
+| 时区（展示 / 存储） | `config/app.php` 的 `display_timezone`，见 §5.4 |
+| 配色与组件类 | `resources/css/app.css` |
+| 表结构 | `database/migrations/` |
+| 演示数据 | `database/seeders/DatabaseSeeder.php` |
+| 测试环境 | `tests/TestCase.php` + `phpunit.xml` |

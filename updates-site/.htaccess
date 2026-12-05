@@ -1,0 +1,18 @@
+# 更新站的 Apache 配置。
+# Nginx 用 README 里的等价片段。
+
+# 数据文件不必公开（不是密钥，只是没必要）。
+<FilesMatch "^(site|releases)\.json$">
+    Require all denied
+</FilesMatch>
+
+# 发布包必须能被下载，但不要让它被目录索引。
+Options -Indexes
+
+# 静态资源缓存一天，zip 由文件名里的版本号区分，改版必然换名。
+<IfModule mod_expires.c>
+    ExpiresActive On
+    ExpiresByType application/json "access plus 5 minutes"
+    ExpiresByType text/html "access plus 5 minutes"
+    ExpiresByType application/zip "access plus 1 day"
+</IfModule>

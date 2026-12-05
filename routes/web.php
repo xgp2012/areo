@@ -1,0 +1,103 @@
+<?php
+
+use App\Http\Controllers\Admin\AnnouncementController as AdminAnnouncementController;
+use App\Http\Controllers\Admin\DashboardController as AdminDashboardController;
+use App\Http\Controllers\Admin\NodeController as AdminNodeController;
+use App\Http\Controllers\Admin\OrderController as AdminOrderController;
+use App\Http\Controllers\Admin\PlanController as AdminPlanController;
+use App\Http\Controllers\Admin\UpdateController as AdminUpdateController;
+use App\Http\Controllers\Admin\UserController as AdminUserController;
+use App\Http\Controllers\Auth\LoginController;
+use App\Http\Controllers\Auth\RegisterController;
+use App\Http\Controllers\DashboardController;
+use App\Http\Controllers\HomeController;
+use App\Http\Controllers\NodeInstallController;
+use App\Http\Controllers\PlanController;
+use App\Http\Controllers\SubscriptionController;
+use App\Http\Controllers\SubscriptionTokenController;
+use Illuminate\Support\Facades\Route;
+
+Route::get('/', HomeController::class)->name('home');
+
+/*
+| The node installer script. Unauthenticated because it is fetched by a bare
+| `curl` on a fresh server; the single-use token in the path is the credential.
+| Throttled so the endpoint cannot be used to grind through tokens.
+*/
+Route::get('/nodes/install/{token}', NodeInstallController::class)
+    ->middleware('throttle:30,1')
+    ->name('nodes.install');
+
+// Every client polls this feed, so it is throttled per IP. Without a limit a
+// single script could pull the whole node list thousands of times a minute.
+Route::get('/subscription/{token}', SubscriptionController::class)
+    ->middleware('throttle:60,1')
+    ->name('subscription.show');
+
+Route::middleware('guest')->group(function () {
+    Route::get('/login', [LoginController::class, 'create'])->name('login');
+    // Throttled per (account, IP) and per IP: without a limit the form
+    // accepted unlimited password guesses.
+    Route::post('/login', [LoginController::class, 'store'])->middleware('throttle:login')->name('login.store');
+    Route::get('/register', [RegisterController::class, 'create'])->name('register');
+    // Throttled per IP: without a limit the form created unlimited accounts.
+    Route::post('/register', [RegisterController::class, 'store'])->middleware('throttle:register')->name('register.store');
+});
+
+Route::middleware(['auth', 'active'])->group(function () {
+    Route::post('/logout', [LoginController::class, 'destroy'])->name('logout');
+
+    Route::get('/dashboard', DashboardController::class)->name('dashboard');
+
+    // `sub_token` is a bearer secret; rotating it revokes a leaked feed URL.
+    Route::post('/subscription/rotate', SubscriptionTokenController::class)->name('subscription.rotate');
+
+    Route::get('/plans', [PlanController::class, 'index'])->name('plans');
+    // Order creation is throttled: unlimited calls stacked unlimited pending
+    // orders on the account.
+    Route::post('/plans/{plan}/subscribe', [PlanController::class, 'store'])
+        ->middleware('throttle:20,1')
+        ->name('plans.subscribe');
+    Route::get('/orders/{subscription}', [PlanController::class, 'checkout'])->name('plans.checkout');
+    Route::post('/orders/{subscription}/pay', [PlanController::class, 'pay'])->name('plans.pay');
+});
+
+Route::middleware(['auth', 'active', 'admin'])->prefix('admin')->name('admin.')->group(function () {
+    Route::get('/', AdminDashboardController::class)->name('dashboard');
+
+    Route::get('/users', [AdminUserController::class, 'index'])->name('users.index');
+    Route::get('/users/{user}', [AdminUserController::class, 'show'])->name('users.show');
+    Route::put('/users/{user}', [AdminUserController::class, 'update'])->name('users.update');
+    Route::delete('/users/{user}', [AdminUserController::class, 'destroy'])->name('users.destroy');
+
+    Route::get('/nodes', [AdminNodeController::class, 'index'])->name('nodes.index');
+    // One click, no form: the panel fills in port, cipher, group and a
+    // placeholder name. The operator only pastes the returned command.
+    Route::post('/nodes/quick', [AdminNodeController::class, 'quickProvision'])->name('nodes.quick');
+    Route::post('/nodes/provision', [AdminNodeController::class, 'provision'])->name('nodes.provision');
+    Route::post('/nodes', [AdminNodeController::class, 'store'])->name('nodes.store');
+    Route::put('/nodes/{node}', [AdminNodeController::class, 'update'])->name('nodes.update');
+    Route::delete('/nodes/{node}', [AdminNodeController::class, 'destroy'])->name('nodes.destroy');
+    // `nodes.password` is the bearer key its agent reports with; rotating it
+    // revokes a leaked key.
+    Route::post('/nodes/{node}/rotate', [AdminNodeController::class, 'rotate'])->name('nodes.rotate');
+
+    Route::get('/plans', [AdminPlanController::class, 'index'])->name('plans.index');
+    Route::post('/plans', [AdminPlanController::class, 'store'])->name('plans.store');
+    Route::put('/plans/{plan}', [AdminPlanController::class, 'update'])->name('plans.update');
+    Route::delete('/plans/{plan}', [AdminPlanController::class, 'destroy'])->name('plans.destroy');
+
+    Route::get('/orders', [AdminOrderController::class, 'index'])->name('orders.index');
+    Route::put('/orders/{order}', [AdminOrderController::class, 'update'])->name('orders.update');
+
+    Route::get('/announcements', [AdminAnnouncementController::class, 'index'])->name('announcements.index');
+    Route::post('/announcements', [AdminAnnouncementController::class, 'store'])->name('announcements.store');
+    Route::put('/announcements/{announcement}', [AdminAnnouncementController::class, 'update'])->name('announcements.update');
+    Route::delete('/announcements/{announcement}', [AdminAnnouncementController::class, 'destroy'])->name('announcements.destroy');
+
+    // System update: compare against the configured manifest, then apply.
+    Route::get('/updates', [AdminUpdateController::class, 'index'])->name('updates.index');
+    Route::post('/updates/check', [AdminUpdateController::class, 'check'])->name('updates.check');
+    Route::post('/updates/source', [AdminUpdateController::class, 'saveSource'])->name('updates.source');
+    Route::post('/updates/apply', [AdminUpdateController::class, 'apply'])->name('updates.apply');
+});

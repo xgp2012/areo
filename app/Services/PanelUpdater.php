@@ -1,0 +1,498 @@
+<?php
+
+namespace App\Services;
+
+use App\Models\Setting;
+use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Http;
+use RecursiveDirectoryIterator;
+use RecursiveIteratorIterator;
+use RuntimeException;
+use Throwable;
+use ZipArchive;
+
+/**
+ * 面板作为"更新客户端"的全部动作：查版本、下载、备份、覆盖。
+ *
+ * 更新站是**独立部署的另一个站点**（仓库里的 `updates-site/`），面板只认它
+ * 的清单地址，不承担分发职责。这样更新源可以放在任何一台便宜的小机器上，
+ * 面板换机器、重装、迁移都不影响更新链。
+ */
+final class PanelUpdater
+{
+    /** 会被更新覆盖、因此更新前必须备份的目录。 */
+    private const BACKUP_DIRECTORIES = ['app', 'config', 'routes', 'resources', 'database', 'public'];
+
+    /**
+     * 解压后绝不允许覆盖的路径。
+     *
+     * .env 是本机的密钥和数据库口令，storage/ 是运行期数据，node_modules/
+     * 和 release/ 是构建产物：发布包里带着它们只会把一台正常的站点弄坏。
+     */
+    private const SKIPPED_PREFIXES = ['storage/', 'node_modules/', 'release/'];
+
+    public function currentVersion(): string
+    {
+        return (string) config('panel.version');
+    }
+
+    /**
+     * 更新源地址：后台填的优先，`.env` 里的只作为默认值。
+     *
+     * 后台可改是刻意的——换更新站不该需要登服务器改 .env 再 config:cache。
+     */
+    public function sourceUrl(): string
+    {
+        $saved = Setting::get('update_manifest_url');
+
+        if (is_string($saved) && trim($saved) !== '') {
+            return trim($saved);
+        }
+
+        return trim((string) config('panel.update.manifest_url'));
+    }
+
+    /**
+     * 询问更新站有没有更新的版本。
+     *
+     * 没配置地址时一次网络请求都不发：自建面板没有义务向外报告自己的存在。
+     *
+     * @return array{configured:bool, current:string, latest:?string, available:bool, manifest:?array, error:?string}
+     */
+    public function check(): array
+    {
+        $url = $this->sourceUrl();
+
+        $result = [
+            'configured' => false,
+            'current' => $this->currentVersion(),
+            'latest' => null,
+            'available' => false,
+            'manifest' => null,
+            'error' => null,
+        ];
+
+        if ($url === '') {
+            return $result;
+        }
+
+        $result['configured'] = true;
+
+        try {
+            $response = Http::timeout((int) config('panel.update.timeout'))->acceptJson()->get($url);
+        } catch (Throwable $exception) {
+            $result['error'] = '无法连接更新站：'.$exception->getMessage();
+
+            return $result;
+        }
+
+        if (! $response->successful()) {
+            $result['error'] = '更新站返回异常状态码 '.$response->status().'。';
+
+            return $result;
+        }
+
+        $payload = $response->json();
+
+        if (! is_array($payload) || ! isset($payload['version']) || ! is_scalar($payload['version']) || trim((string) $payload['version']) === '') {
+            $result['error'] = '更新清单格式不正确：缺少版本号。';
+
+            return $result;
+        }
+
+        $latest = trim((string) $payload['version']);
+        $result['latest'] = $latest;
+        $result['manifest'] = $payload;
+
+        /*
+         * 上游要求的最低 PHP 版本先挡一道：让运维在下载几十兆之前就知道
+         * 这台机器根本跑不了新版本，而不是覆盖完文件才发现语法错误。
+         */
+        $minPhp = trim((string) ($payload['min_php'] ?? ''));
+
+        if ($minPhp !== '' && version_compare(PHP_VERSION, $minPhp, '<')) {
+            $result['error'] = '新版本要求 PHP '.$minPhp.'，本机是 '.PHP_VERSION.'，已停止升级。';
+
+            return $result;
+        }
+
+        // 只有严格更新才算可用：同版本重装会覆盖运维刚改过的文件，得不偿失。
+        $result['available'] = version_compare($latest, $this->currentVersion(), '>');
+
+        return $result;
+    }
+
+    /**
+     * 把清单指向的归档下载到暂存目录，返回落地文件的绝对路径。
+     *
+     * 用 sink 流式写盘：发布包动辄几十兆，读进内存再写文件会在小内存的
+     * 机器上直接 OOM。
+     *
+     * @param  array<string, mixed>  $manifest
+     */
+    public function download(array $manifest): string
+    {
+        $url = trim((string) ($manifest['download_url'] ?? ''));
+
+        if ($url === '') {
+            throw new RuntimeException('更新清单没有提供下载地址。');
+        }
+
+        $staging = $this->ensureStagingDirectory();
+        $target = $staging.DIRECTORY_SEPARATOR.now()->format('Ymd-His').'-'.$this->fileNameFromUrl($url);
+
+        try {
+            $response = Http::timeout((int) config('panel.update.timeout'))
+                ->withOptions(['sink' => $target])
+                ->get($url);
+        } catch (Throwable $exception) {
+            @unlink($target);
+
+            throw new RuntimeException('下载更新包失败：'.$exception->getMessage(), 0, $exception);
+        }
+
+        if (! $response->successful()) {
+            @unlink($target);
+
+            throw new RuntimeException('下载更新包失败：服务器返回状态码 '.$response->status().'。');
+        }
+
+        /*
+         * sink 只在真实请求里由 Guzzle 落盘；测试用的假响应不会写文件。
+         * 这里补写一次，让校验和覆盖逻辑在测试里也走的是真实分支。
+         */
+        clearstatcache(true, $target);
+
+        if (! is_file($target) || (int) @filesize($target) === 0) {
+            if (@file_put_contents($target, $response->body()) === false) {
+                throw new RuntimeException('无法写入更新包：'.$target);
+            }
+        }
+
+        $expected = strtolower(trim((string) ($manifest['sha256'] ?? '')));
+
+        if ($expected !== '') {
+            $actual = @hash_file('sha256', $target);
+
+            if (! is_string($actual) || ! hash_equals($expected, strtolower($actual))) {
+                @unlink($target);
+
+                throw new RuntimeException('更新包校验失败：SHA-256 与清单不一致，已丢弃下载的文件。');
+            }
+        }
+
+        return (string) realpath($target);
+    }
+
+    /**
+     * 备份现有代码后把归档覆盖到站点根目录，再跑迁移和清缓存。
+     *
+     * @param  array<string, mixed>  $manifest
+     * @return array{ok:bool, logs:list<string>, errors:list<string>}
+     */
+    public function apply(string $archive, array $manifest): array
+    {
+        /*
+         * 覆盖一个含 vendor 的发布包要写近七千个文件，PHP 默认 30 秒的执行
+         * 上限会把这次请求砍在中间——那正是最糟糕的结果：一半新一半旧。
+         * 这里明确不设上限，超时由 web 服务器和运维自己盯。
+         */
+        @set_time_limit(0);
+
+        $logs = [];
+        $errors = [];
+
+        try {
+            $staging = $this->ensureStagingDirectory();
+            $archivePath = realpath($archive);
+
+            // 只认暂存目录里的文件：否则一个被篡改成 ../../.env 的路径就能
+            // 让"更新"覆盖任意文件。
+            if ($archivePath === false || ! $this->isInside($archivePath, $staging)) {
+                throw new RuntimeException('更新包不在暂存目录内，已拒绝执行。');
+            }
+
+            $zip = new ZipArchive;
+
+            if ($zip->open($archivePath) !== true) {
+                throw new RuntimeException('更新包无法打开，可能不是有效的 zip 文件。');
+            }
+
+            $entries = $this->entries($zip);
+            $zip->close();
+
+            if (! in_array('artisan', $entries, true) || ! $this->hasAppDirectory($entries)) {
+                throw new RuntimeException('更新包缺少 artisan 或 app/，不像是一个面板发布包。');
+            }
+
+            $expected = strtolower(trim((string) ($manifest['sha256'] ?? '')));
+
+            if ($expected !== '') {
+                $actual = @hash_file('sha256', $archivePath);
+
+                if (! is_string($actual) || ! hash_equals($expected, strtolower($actual))) {
+                    throw new RuntimeException('更新包校验失败：SHA-256 与清单不一致，未改动任何文件。');
+                }
+            }
+
+            $backup = $this->backup($staging);
+            $logs[] = '已备份现有代码：'.$backup;
+
+            $work = $staging.DIRECTORY_SEPARATOR.'staging-'.now()->format('Ymd-His');
+
+            if (! $this->extract($archivePath, $work)) {
+                throw new RuntimeException('解压更新包失败。');
+            }
+
+            $logs[] = '已覆盖 '.$this->overlay($work, base_path()).' 个文件。';
+
+            Artisan::call('migrate', ['--force' => true]);
+            $logs[] = trim(Artisan::output());
+
+            Artisan::call('optimize:clear');
+            $logs[] = trim(Artisan::output());
+
+            $this->removeDirectory($work);
+        } catch (Throwable $exception) {
+            $errors[] = $exception->getMessage();
+        }
+
+        return ['ok' => $errors === [], 'logs' => $logs, 'errors' => $errors];
+    }
+
+    /**
+     * 把即将被覆盖的目录打包，出错时运维还能手工回滚。
+     */
+    private function backup(string $staging): string
+    {
+        $path = $staging.DIRECTORY_SEPARATOR.'backup-'.now()->format('Ymd-His').'.zip';
+        $zip = new ZipArchive;
+
+        if ($zip->open($path, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
+            throw new RuntimeException('无法创建备份归档 '.$path.'。');
+        }
+
+        try {
+            foreach (self::BACKUP_DIRECTORIES as $directory) {
+                $root = base_path($directory);
+
+                if (! is_dir($root)) {
+                    continue;
+                }
+
+                foreach ($this->files($root) as $file) {
+                    $relative = $this->relativePath($file, base_path());
+
+                    if ($zip->addFile($file, $relative) !== true) {
+                        throw new RuntimeException('备份文件失败：'.$relative.'。');
+                    }
+                }
+            }
+        } catch (Throwable $exception) {
+            $zip->close();
+            @unlink($path);
+
+            throw $exception instanceof RuntimeException
+                ? $exception
+                : new RuntimeException('备份失败：'.$exception->getMessage(), 0, $exception);
+        }
+
+        if ($zip->close() !== true) {
+            @unlink($path);
+
+            throw new RuntimeException('备份归档写入失败，已中止更新。');
+        }
+
+        return $path;
+    }
+
+    private function extract(string $archive, string $destination): bool
+    {
+        if (! is_dir($destination) && ! @mkdir($destination, 0775, true) && ! is_dir($destination)) {
+            throw new RuntimeException('无法创建解压目录 '.$destination.'。');
+        }
+
+        $zip = new ZipArchive;
+
+        if ($zip->open($archive) !== true) {
+            return false;
+        }
+
+        $extracted = $zip->extractTo($destination);
+        $zip->close();
+
+        return $extracted;
+    }
+
+    /**
+     * 把解压出来的文件逐个覆盖到站点根目录，返回覆盖的文件数。
+     */
+    private function overlay(string $work, string $base): int
+    {
+        $copied = 0;
+
+        foreach ($this->files($work) as $file) {
+            $relative = $this->relativePath($file, $work);
+
+            if ($this->isSkipped($relative)) {
+                continue;
+            }
+
+            $target = rtrim($base, '\\/').DIRECTORY_SEPARATOR.str_replace('/', DIRECTORY_SEPARATOR, $relative);
+            $directory = dirname($target);
+
+            if (! is_dir($directory) && ! @mkdir($directory, 0775, true) && ! is_dir($directory)) {
+                throw new RuntimeException('无法创建目录 '.$directory.'。');
+            }
+
+            if (! @copy($file, $target)) {
+                throw new RuntimeException('覆盖文件失败：'.$relative.'。');
+            }
+
+            $copied++;
+        }
+
+        return $copied;
+    }
+
+    private function isSkipped(string $relative): bool
+    {
+        // .env 系列（含 .env.example）一律不覆盖：里面的密钥属于这台服务器。
+        if ($relative === '.env' || str_starts_with($relative, '.env.')) {
+            return true;
+        }
+
+        foreach (self::SKIPPED_PREFIXES as $prefix) {
+            if (str_starts_with($relative, $prefix)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function entries(ZipArchive $zip): array
+    {
+        $entries = [];
+
+        for ($index = 0; $index < $zip->numFiles; $index++) {
+            $name = $zip->getNameIndex($index);
+
+            if (is_string($name)) {
+                $entries[] = $name;
+            }
+        }
+
+        return $entries;
+    }
+
+    /**
+     * @param  list<string>  $entries
+     */
+    private function hasAppDirectory(array $entries): bool
+    {
+        foreach ($entries as $entry) {
+            if ($entry === 'app' || str_starts_with($entry, 'app/')) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function files(string $directory): array
+    {
+        $files = [];
+
+        $iterator = new RecursiveIteratorIterator(
+            new RecursiveDirectoryIterator($directory, \FilesystemIterator::SKIP_DOTS),
+        );
+
+        foreach ($iterator as $file) {
+            if ($file->isFile()) {
+                $files[] = $file->getPathname();
+            }
+        }
+
+        return $files;
+    }
+
+    private function relativePath(string $file, string $root): string
+    {
+        return str_replace('\\', '/', substr($file, strlen(rtrim($root, '\\/')) + 1));
+    }
+
+    private function removeDirectory(string $directory): void
+    {
+        if (! is_dir($directory)) {
+            return;
+        }
+
+        $items = new RecursiveIteratorIterator(
+            new RecursiveDirectoryIterator($directory, \FilesystemIterator::SKIP_DOTS),
+            RecursiveIteratorIterator::CHILD_FIRST,
+        );
+
+        foreach ($items as $item) {
+            if ($item->isDir()) {
+                @rmdir($item->getPathname());
+            } else {
+                @unlink($item->getPathname());
+            }
+        }
+
+        @rmdir($directory);
+    }
+
+    private function isInside(string $path, string $directory): bool
+    {
+        $path = $this->normalizePath($path);
+        $directory = rtrim($this->normalizePath($directory), '/');
+
+        return $path === $directory || str_starts_with($path, $directory.'/');
+    }
+
+    private function normalizePath(string $path): string
+    {
+        $path = str_replace('\\', '/', $path);
+
+        // Windows 路径不区分大小写，realpath 给出的大小写不一定和配置一致。
+        return DIRECTORY_SEPARATOR === '\\' ? strtolower($path) : $path;
+    }
+
+    private function fileNameFromUrl(string $url): string
+    {
+        $path = (string) parse_url($url, PHP_URL_PATH);
+        $name = basename(str_replace('\\', '/', $path));
+
+        if ($name === '' || $name === '.' || $name === '..') {
+            return 'panel.zip';
+        }
+
+        return $name;
+    }
+
+    private function stagingDirectory(): string
+    {
+        $configured = trim((string) config('panel.update.staging'));
+
+        return $configured === '' ? storage_path('app/updates') : $configured;
+    }
+
+    private function ensureStagingDirectory(): string
+    {
+        $directory = $this->stagingDirectory();
+
+        if (! is_dir($directory) && ! @mkdir($directory, 0775, true) && ! is_dir($directory)) {
+            throw new RuntimeException('无法创建更新暂存目录 '.$directory.'。');
+        }
+
+        return (string) realpath($directory);
+    }
+}
