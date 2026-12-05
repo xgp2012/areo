@@ -1,10 +1,12 @@
 <script setup>
-import { Head, Link, useForm } from '@inertiajs/vue3';
+import { Head, Link, router, useForm } from '@inertiajs/vue3';
+import { ref, watch } from 'vue';
 import BrandMark from '@/Components/BrandMark.vue';
 
 defineProps({
     status: { type: String, default: null },
     stats: { type: Object, default: () => ({}) },
+    canResend: { type: Boolean, default: false },
 });
 
 const form = useForm({
@@ -17,6 +19,36 @@ const submit = () => {
     form.post(route('login.store'), {
         onFinish: () => form.reset('password'),
     });
+};
+
+/* 重发验证邮件：与登录表单完全独立，只是把登录框里的邮箱带过来当默认值。 */
+const resendEmail = ref('');
+const resendSending = ref(false);
+
+watch(
+    () => form.email,
+    (value) => {
+        if (value) {
+            resendEmail.value = value;
+        }
+    },
+    { immediate: true },
+);
+
+const resend = () => {
+    resendSending.value = true;
+
+    router.post(
+        route('verification.resend'),
+        { email: resendEmail.value },
+        {
+            preserveScroll: true,
+            preserveState: true,
+            onFinish: () => {
+                resendSending.value = false;
+            },
+        },
+    );
 };
 </script>
 
@@ -96,6 +128,27 @@ const submit = () => {
                             {{ form.processing ? '正在验证…' : '登录' }}
                         </button>
                     </form>
+
+                    <div v-if="canResend" class="auth-resend">
+                        <p class="auth-resend-note">邮箱还没验证？输入注册时用的邮箱，重新发一封验证邮件。</p>
+
+                        <form class="auth-resend-form" @submit.prevent="resend">
+                            <input
+                                id="resend-email"
+                                v-model="resendEmail"
+                                type="email"
+                                class="input"
+                                autocomplete="username"
+                                maxlength="120"
+                                aria-label="注册时使用的邮箱"
+                                placeholder="you@example.com"
+                                required
+                            />
+                            <button type="submit" class="btn btn-ghost btn-sm auth-resend-btn" :disabled="resendSending">
+                                {{ resendSending ? '发送中…' : '重新发送验证邮件' }}
+                            </button>
+                        </form>
+                    </div>
                 </div>
             </div>
         </div>
@@ -280,6 +333,31 @@ const submit = () => {
     margin-top: 0.35rem;
     width: 100%;
     padding-block: 0.65rem;
+}
+
+/* ---------------------------- resend block -------------------------- */
+.auth-resend {
+    margin-top: 1.6rem;
+    padding-top: 1.15rem;
+    border-top: 1px solid var(--line);
+}
+
+.auth-resend-note {
+    margin: 0 0 0.6rem;
+    font-size: 0.8125rem;
+    line-height: 1.6;
+    color: var(--color-muted);
+}
+
+.auth-resend-form {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+
+.auth-resend-btn {
+    align-self: flex-start;
+    color: var(--color-paper);
 }
 
 @media (max-width: 860px) {

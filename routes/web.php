@@ -11,6 +11,7 @@ use App\Http\Controllers\Admin\UserController as AdminUserController;
 use App\Http\Controllers\Auth\LoginController;
 use App\Http\Controllers\Auth\RegisterController;
 use App\Http\Controllers\DashboardController;
+use App\Http\Controllers\EmailVerificationController;
 use App\Http\Controllers\HomeController;
 use App\Http\Controllers\NodeInstallController;
 use App\Http\Controllers\PlanController;
@@ -34,6 +35,17 @@ Route::get('/nodes/install/{token}', NodeInstallController::class)
 Route::get('/subscription/{token}', SubscriptionController::class)
     ->middleware('throttle:60,1')
     ->name('subscription.show');
+
+// 邮箱验证：链接在邮件里，所以是游客可访问的。`signed` 校验过期与签名，
+// 限流挡住有人拿它暴力枚举 id/hash。
+Route::get('/email/verify/{id}/{hash}', [EmailVerificationController::class, 'verify'])
+    ->middleware(['signed', 'throttle:12,1'])
+    ->name('verification.verify');
+
+// 重发验证邮件：登录页上的游客按钮。按 IP 限流，且不区分邮箱是否存在。
+Route::post('/email/verification/resend', [EmailVerificationController::class, 'resend'])
+    ->middleware('throttle:6,1')
+    ->name('verification.resend');
 
 Route::middleware('guest')->group(function () {
     Route::get('/login', [LoginController::class, 'create'])->name('login');
@@ -106,6 +118,9 @@ Route::middleware(['auth', 'active', 'admin'])->prefix('admin')->name('admin.')-
     Route::post('/settings', [AdminSettingController::class, 'update'])->name('settings.update');
     Route::post('/settings/icon', [AdminSettingController::class, 'uploadIcon'])->name('settings.icon');
     Route::delete('/settings/icon', [AdminSettingController::class, 'destroyIcon'])->name('settings.icon.destroy');
+    // SMTP：存在 settings 表里，改完即时生效；测试邮件用来验证端口/加密/授权码。
+    Route::post('/settings/mail', [AdminSettingController::class, 'saveMail'])->name('settings.mail');
+    Route::post('/settings/mail/test', [AdminSettingController::class, 'testMail'])->name('settings.mail.test');
 
     // System update: compare against the configured manifest, then apply.
     Route::get('/updates', [AdminUpdateController::class, 'index'])->name('updates.index');

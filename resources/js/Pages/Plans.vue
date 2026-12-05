@@ -1,7 +1,6 @@
 <script setup>
 import { Head, Link, router, usePage } from '@inertiajs/vue3';
 import AppLayout from '@/Layouts/AppLayout.vue';
-import FlashToast from '@/Components/FlashToast.vue';
 
 const props = defineProps({
     plans: { type: Array, default: () => [] },
@@ -35,7 +34,6 @@ const statusMeta = (status) => {
     <Head title="套餐与账单" />
 
     <AppLayout>
-        <FlashToast />
 
         <header class="page-head enter">
             <div>

@@ -5,6 +5,8 @@ namespace App\Http\Controllers\Auth;
 use App\Http\Controllers\Controller;
 use App\Models\Plan;
 use App\Models\User;
+use App\Support\EmailVerification;
+use App\Support\MailSettings;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -50,6 +52,23 @@ class RegisterController extends Controller
 
             return $user;
         });
+
+        // 配了 SMTP 就发一封验证邮件。发不出去也不能让注册失败——账号已经建好，
+        // 用户可以在登录页重新发一次。
+        $sent = EmailVerification::send($user);
+
+        /*
+         * 开了「强制验证」就**不**在这里登录：用户要先点邮件里的链接。
+         * 没开就照旧直接进控制台，验证邮件只是附带的一封欢迎信。
+         */
+        if (MailSettings::verificationRequired()) {
+            return redirect()->route('login')->with(
+                'status',
+                $sent
+                    ? '账户已创建，验证邮件已发出，请查收后登录。'
+                    : '账户已创建，但验证邮件没发出去。请在登录页点「重新发送验证邮件」。',
+            );
+        }
 
         Auth::login($user);
         $request->session()->regenerate();

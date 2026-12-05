@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue';
 import { Link, usePage } from '@inertiajs/vue3';
 import BrandMark from '@/Components/BrandMark.vue';
+import FlashToast from '@/Components/FlashToast.vue';
 
 const page = usePage();
 const user = computed(() => page.props.auth?.user);
@@ -123,6 +124,10 @@ const isActive = (match) => {
 
             <slot />
         </main>
+
+        <!-- 放在布局里，而不是每个页面各引一次：后台的保存 / 轮换 / 删除提示
+             全走 flash，漏引的页面会静默什么都不显示。 -->
+        <FlashToast />
     </div>
 </template>
 

@@ -389,6 +389,8 @@ $rows = Subscription::query()->where('paid_at', '>=', $today->copy()->setTimezon
 | --- | --- | --- | --- |
 | GET | `/` | `home` | — |
 | GET | `/subscription/{token}` | `subscription.show` | `throttle:60,1`（`?target=clash\|singbox` 换格式） |
+| GET | `/email/verify/{id}/{hash}` | `verification.verify` | `signed` + `throttle:12,1`（邮件里的验证链接） |
+| POST | `/email/verification/resend` | `verification.resend` | `throttle:6,1`（登录页的重发按钮） |
 | GET | `/nodes/install/{token}` | `nodes.install` | `throttle:30,1`（无鉴权，令牌即凭据） |
 | GET/POST | `/login` | `login` / `login.store` | `guest`；POST 另加 `throttle:login` |
 | GET/POST | `/register` | `register` / `register.store` | `guest`；POST 另加 `throttle:register` |
@@ -415,6 +417,8 @@ $rows = Subscription::query()->where('paid_at', '>=', $today->copy()->setTimezon
 | POST | `/admin/settings` | `admin.settings.update` | `auth`,`active`,`admin` |
 | POST | `/admin/settings/icon` | `admin.settings.icon` | `auth`,`active`,`admin`（上传站点图标） |
 | DELETE | `/admin/settings/icon` | `admin.settings.icon.destroy` | `auth`,`active`,`admin`（恢复内置图标） |
+| POST | `/admin/settings/mail` | `admin.settings.mail` | `auth`,`active`,`admin`（保存 SMTP） |
+| POST | `/admin/settings/mail/test` | `admin.settings.mail.test` | `auth`,`active`,`admin`（发测试邮件） |
 
 `routes/api.php` 三条（都不走 session）：
 
@@ -739,6 +743,11 @@ flash: { success, error }                 // 由 FlashToast 消费
 | --- | --- | --- |
 | `SiteLayout.vue` | Home / Login / Register | 营销页顶栏，未登录也能看 |
 | `AppLayout.vue` | Dashboard / Plans / Admin/* | 带侧边栏与账户态的登录后外壳 |
+
+**`FlashToast` 挂在 `AppLayout` 里，不要在每个页面各引一次。** 后台的保存 / 轮换 /
+删除提示全走 flash，而它原来只在 `Dashboard.vue` 和 `Plans.vue` 里被引用——于是
+所有后台页面的 `->with('success', …)` 都是**静默**的，点了按钮什么也不显示。新增页面
+只要套 `AppLayout` 就自动有提示，别再加第二个（会弹两次）。
 
 ### 8.4 新增一个页面
 
@@ -1289,13 +1298,51 @@ TLS 1.3 或下线，伪装就**静默**失效——面板没有任何异常，�
 
 未知 `target` 回落到默认 Base64，不返回 4xx：老客户端可能带垃圾参数。
 
+### 10.10 邮件与注册验证
+
+SMTP 配置存在 `settings` 表里（后台「站点设置 → 邮件」），**不写 `.env`**：装完面板
+的人只有一个浏览器，没有终端。`AppServiceProvider::boot()` 每次启动调用
+`MailSettings::apply()` 把值写进 `config('mail.*')`，`Mail` 门面立刻按它发信；
+**没配就什么都不做**，保持 `.env` 里 `MAIL_MAILER=log` 的默认行为（邮件进日志）。
+
+| 键 | 说明 |
+| --- | --- |
+| `mail_host` / `mail_port` | 服务器与端口 |
+| `mail_username` / `mail_password` | 密码用 `Crypt` 加密入库；页面只知道"设过没有"，**留空提交 = 不改** |
+| `mail_encryption` | `tls`（STARTTLS 587）/ `ssl`（隐式 TLS 465）/ `none`（25） |
+| `mail_from_address` / `mail_from_name` | 发件人 |
+| `mail_verification_required` | 强制验证开关 |
+
+Laravel 11 起用 `scheme` 而不是 `encryption`：`ssl` → `smtps`，`tls` → `null`
+（Symfony 在 587 上自动 STARTTLS）。写错这一处，表现是"连接超时"而不是"加密错误"。
+
+**注册流程**：配了 SMTP 就发一封验证邮件；发不出去也不让注册失败——账号已经建好，
+用户可以从登录页重发。开了「强制验证」则注册后**不登录**，跳到登录页提示查收邮件。
+
+**验证链接**：`URL::temporarySignedRoute` + `signed` 中间件，48 小时有效、一次性。
+URL 里另带 `sha1(email)`，改邮箱就让旧链接作废。点开即验证并直接登录。
+
+**强制验证的边界**：`verificationRequired()` 要求开关打开**且** SMTP 已配置——否则
+一次手滑会把全站用户（包括管理员自己）锁在门外。
+
+> **打开开关前先想清楚**：开关关闭期间注册的用户 `email_verified_at` 都是 `null`，
+> 一开就会全部登录失败。上线顺序应该是「先配 SMTP → 先发一轮验证 → 再开开关」，
+> 或者干脆只给新站用。目前**没有**批量"标记为已验证"的后台入口，真要补救只能改库：
+> `UPDATE users SET email_verified_at = NOW() WHERE email_verified_at IS NULL;`
+
+**不排队**：`QUEUE_CONNECTION=database` 但没有消费者，所以 `VerifyEmail` 刻意**不**
+实现 `ShouldQueue`，否则邮件会永远躺在 `jobs` 表里。发信超时由 smtp 的 10 秒兜住。
+
+**重发**：`POST /email/verification/resend` 按 IP 限流 6/分，且对"邮箱不存在"与
+"已发送"回同一句话——区分开就等于给了一个账号探测器。
+
 ---
 
 ## 11. 测试
 
 ### 11.1 现状
 
-**271 个用例 / 1440 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；此后新增的用例只跑过 SQLite）。
+**287 个用例 / 1540 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；此后新增的用例只跑过 SQLite）。
 
 ```bash
 php artisan test --compact          # 全量
@@ -1309,6 +1356,7 @@ vendor/bin/phpunit tests/Feature/PanelFlowTest.php
 | `Feature/NodeProvisioningTest.php` | 36 | 生成安装命令（按访问域名生成，不用 `APP_URL`）、令牌过期/复用/不可探测、脚本内容与引号逃逸、HTTPS 守卫排在注册之前、内核镜像源可配、注册建节点、上报 IP 与 `NODE_HOST`、账户下发只含可连接账户、按套餐筛账户、revision 稳定性、ETag/304（304 仍算心跳）、心跳、内网地址标记、节点页在线态、一键安装免参数、端口自动避让、上报国家改名、令牌自带国家码不被覆盖、非法国家码 |
 | `Feature/PanelUpdateTest.php` | 17 | 更新源地址存 settings 且压过 `.env`、后台保存/清空/非法 URL、按保存的地址发请求、新版本判定、同版本不更新、上游 500、`min_php` 太新时拒绝、staging 外归档被拒、sha256 不符、非管理员 403、**版本号来自 `VERSION` 且不含 BOM** |
 | `Feature/SettingsTest.php` | 14 | 站点设置：游客/非管理员拦截、五个键回显、保存落库、超长名称与非法配色被拒且不落半份、图标上传（PNG 生效、`.php` 与 SVG 被挡、删除后回落内置）、站点名与配色进共享 props、配色落进 Blade 外壳的 CSS 变量与 `theme-color`、默认 favicon 是内置机翼标 |
+| `Feature/MailSettingsTest.php` | 16 | SMTP 保存与回显、密码加密入库、留空不改密码、端口/加密方式校验、`apply()` 只在配好时写 config、注册发信（强制验证关/开两种分支）、未验证不能登录、签名链接验证并登录、签名被改判 403、重发不泄露邮箱是否存在、测试邮件发送与未配置报错 |
 | `Feature/InstallerTest.php` | 18 | 安装器校验、指纹、锁、CSRF、版本下限、环境未就绪拒绝提交 |
 | `Feature/AdminFormsTest.php` | 14 | 后台改用户不清空未提交字段、搜索通配符与长度、金额上限、`activePlanName` 过期判定 |
 | `Feature/InstallerHardeningTest.php` | 14 | 令牌不被陌生人覆盖、可见的 `site_url`、半装识别与重建、打包校验失败即非零退出、发布包排除表、切库后重建缓存驱动 |
@@ -1587,6 +1635,8 @@ vendor/bin/pint --format agent
 | --- | --- |
 | 支付 | **模拟**。点确认即置为已支付并发流量，未接任何网关 |
 | 工单 | 表 + 模型 + 关系已就绪，**没有用户端页面和路由** |
+| 密码找回 | **没有**。SMTP 已经通了，但「忘记密码」页面、重置令牌的收发都还没做 |
+| 邮件发送 | 同步发送，**没有队列重试**（`jobs` 表空转）。SMTP 挂掉就是这一封没发出去，用户得自己重发 |
 | 节点延迟探测 | **没有**。只有 `nodes.load` 这个人工/外部写入的负载值 |
 | 流量自动重置 | 有 `traffic_reset_at` 字段，**没有调度任务**去执行重置；买套餐时才会清零 |
 | 邀请奖励 | 只记录 `referred_by` 和统计人数，**没有返利逻辑** |
@@ -1665,6 +1715,9 @@ vendor/bin/pint --format agent
 | 后台更新页 | `app/Http/Controllers/Admin/UpdateController.php` + `resources/js/Pages/Admin/Updates/Index.vue` |
 | 站点设置（名称 / 标语 / 邮箱 / 配色 / 图标） | `Admin\SettingController.php` + `resources/js/Pages/Admin/Settings/Index.vue` |
 | 品牌值与配色预设 | `app/Support/Branding.php` + `config/brand.php` |
+| SMTP 配置（存在 settings 表） | `app/Support/MailSettings.php`，见 §10.10 |
+| 验证邮件的发送与签名链接 | `app/Support/EmailVerification.php` + `app/Mail/VerifyEmail.php` |
+| 验证链接落点 / 重发 | `app/Http/Controllers/EmailVerificationController.php` |
 | 版本号与更新源 | `config/panel.php` 的 `version` / `update`，见 §10.6 |
 | Inertia 页面目录 | `config/inertia.php`（`resources/js/Pages` 的大小写，见 §13.3） |
 | 发布流水线 | `.github/workflows/release.yml`，见 §10.7 |

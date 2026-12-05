@@ -5,13 +5,16 @@ namespace App\Http\Controllers\Admin;
 use App\Http\Controllers\Controller;
 use App\Models\Setting;
 use App\Support\Branding;
+use App\Support\MailSettings;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 use Inertia\Response;
+use Throwable;
 
 /**
  * 站点设置：名称、标语、客服邮箱、配色风格与站点图标。
@@ -37,6 +40,7 @@ final class SettingController extends Controller
                 'brand_icon_url' => Branding::iconUrl() ?? '',
             ],
             'presets' => Branding::presets(),
+            'mail' => MailSettings::all(),
         ]);
     }
 
@@ -57,6 +61,71 @@ final class SettingController extends Controller
         Setting::put('theme_preset', $data['theme_preset']);
 
         return back()->with('success', '站点设置已保存。');
+    }
+
+    /**
+     * 保存 SMTP 配置。
+     *
+     * 密码**从不回显**：页面只知道"设过没有"。所以留空提交表示"不改"，
+     * 而不是"清空"——否则运维只想改端口，一提交就把密码抹了。
+     */
+    public function saveMail(Request $request): RedirectResponse
+    {
+        $data = $request->validate([
+            'mail_host' => ['required', 'string', 'max:120'],
+            'mail_port' => ['required', 'integer', 'min:1', 'max:65535'],
+            'mail_username' => ['nullable', 'string', 'max:190'],
+            'mail_password' => ['nullable', 'string', 'max:190'],
+            'mail_encryption' => ['required', 'string', Rule::in(MailSettings::ENCRYPTIONS)],
+            'mail_from_address' => ['required', 'string', 'email', 'max:190'],
+            'mail_from_name' => ['nullable', 'string', 'max:80'],
+            'mail_verification_required' => ['required', 'boolean'],
+        ]);
+
+        Setting::put('mail_host', $data['mail_host']);
+        Setting::put('mail_port', (string) $data['mail_port']);
+        Setting::put('mail_username', (string) ($data['mail_username'] ?? ''));
+        Setting::put('mail_encryption', $data['mail_encryption']);
+        Setting::put('mail_from_address', $data['mail_from_address']);
+        Setting::put('mail_from_name', (string) ($data['mail_from_name'] ?? ''));
+        Setting::put('mail_verification_required', $request->boolean('mail_verification_required') ? '1' : '0');
+
+        if ($request->filled('mail_password')) {
+            MailSettings::setPassword((string) $data['mail_password']);
+        }
+
+        return back()->with('success', '邮件设置已保存。');
+    }
+
+    /**
+     * 发一封测试邮件给当前管理员。
+     *
+     * 这是唯一能在不注册新账号的情况下验证 SMTP 是否真的通的办法——很多
+     * 配置错误（端口、加密方式、授权码）只有在真正发信时才会暴露。
+     */
+    public function testMail(Request $request): RedirectResponse
+    {
+        if (! MailSettings::isConfigured()) {
+            return back()->with('error', '还没填 SMTP 主机和发件地址。');
+        }
+
+        // 刚保存的值要立刻生效，不能等到下一个请求。
+        MailSettings::apply();
+
+        $to = (string) $request->user()?->email;
+
+        try {
+            Mail::raw(
+                '这是一封来自 '.Branding::name()." 的测试邮件。\n\n能看到它，说明 SMTP 配置可用。",
+                static function ($message) use ($to): void {
+                    $message->to($to)->subject('SMTP 测试 · '.Branding::name());
+                },
+            );
+        } catch (Throwable $exception) {
+            return back()->with('error', '发送失败：'.$exception->getMessage());
+        }
+
+        return back()->with('success', '测试邮件已发送到 '.$to.'，请查收（也看看垃圾箱）。');
     }
 
     public function uploadIcon(Request $request): RedirectResponse

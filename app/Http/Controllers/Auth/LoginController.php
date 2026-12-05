@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Auth;
 
 use App\Http\Controllers\Controller;
 use App\Models\User;
+use App\Support\MailSettings;
 use App\Support\SiteStats;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -18,6 +19,8 @@ class LoginController extends Controller
         return Inertia::render('Auth/Login', [
             'status' => session('status'),
             'stats' => SiteStats::summary(),
+            // 只有开了强制验证才在页面上露出"重新发送"，否则是多余的干扰。
+            'canResend' => MailSettings::verificationRequired(),
         ]);
     }
 
@@ -44,6 +47,19 @@ class LoginController extends Controller
             $request->session()->invalidate();
 
             return back()->withErrors(['email' => '该账户已被停用，请联系客服。']);
+        }
+
+        /*
+         * 强制验证开着时，未验证的邮箱不能登录。密码是对的，所以这里给的是
+         * "去验证"而不是"密码错误"——否则用户会一直重试密码。
+         */
+        if (MailSettings::verificationRequired() && $user->email_verified_at === null) {
+            Auth::logout();
+            $request->session()->invalidate();
+
+            return back()
+                ->withErrors(['email' => '邮箱尚未验证，请查收验证邮件后再登录。没收到可以点下面的「重新发送」。'])
+                ->onlyInput('email');
         }
 
         $user->forceFill([

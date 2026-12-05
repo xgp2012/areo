@@ -3,7 +3,6 @@ import { computed, ref } from 'vue';
 import { Head, Link, router, usePage } from '@inertiajs/vue3';
 import AppLayout from '@/Layouts/AppLayout.vue';
 import MeterBar from '@/Components/MeterBar.vue';
-import FlashToast from '@/Components/FlashToast.vue';
 
 const props = defineProps({
     account: { type: Object, required: true },
@@ -92,7 +91,6 @@ const qrSrc = computed(() => {
     <Head title="概览" />
 
     <AppLayout>
-        <FlashToast />
 
         <header class="page-head enter">
             <div>

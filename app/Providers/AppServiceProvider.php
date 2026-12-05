@@ -2,6 +2,7 @@
 
 namespace App\Providers;
 
+use App\Support\MailSettings;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\RateLimiter;
@@ -24,6 +25,13 @@ class AppServiceProvider extends ServiceProvider
     public function boot(): void
     {
         $this->configureRateLimiting();
+
+        /*
+         * SMTP 存在 `settings` 表里（后台可改），所以每台服务器都得在启动时把
+         * 它写进 config，`Mail` 门面才会按运维填的服务器发信。没配就什么都不做，
+         * 保持 `.env` 里 `MAIL_MAILER=log` 的默认行为。
+         */
+        MailSettings::apply();
     }
 
     /**
