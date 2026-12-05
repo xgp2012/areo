@@ -773,12 +773,18 @@ git push origin v1.0.1
 
 版本号从 tag 取并写进 `VERSION`，所以**包里的版本号和清单里的版本号不可能对不上**。
 
-第一次要手动做两件事（各点一下）：
+第一次要手动做三件事：
 
 1. 仓库 → Settings → Pages → Source 选 **GitHub Actions**
-2. Settings → Actions → General → Workflow permissions 选 **Read and write permissions**
+2. Settings → Actions → General → Workflow permissions 选 **Read and write permissions**（发 Release 用）
+3. 环境 `github-pages` 的部署策略里加一条允许 `v*` tag 的规则（默认只允许默认分支，tag 触发的部署会失败）
 
-之后面板后台填 `https://<用户名>.github.io/<仓库名>/api/latest.json` 即可。
+之后面板后台填清单地址即可：
+
+- 普通仓库：`https://<用户名>.github.io/<仓库名>/api/latest.json`
+- **配了 Pages 自定义域名**：先加仓库变量 `PAGES_BASE_URL=https://你的域名/仓库名`，再填 `https://你的域名/仓库名/api/latest.json`
+
+> 本仓库现在就是后者：`https://www.947563.xyz/areo/api/latest.json`。
 
 ### 手动发布
 

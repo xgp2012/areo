@@ -236,6 +236,10 @@ tests/
 deploy/                           nginx.conf / rewrite.conf 示例
 install.sh                        宝塔上的一次性准备脚本
 start.ps1                         Windows 本地一键启动
+VERSION                           版本号唯一来源，发版时由 tag 写入（见 §10.6）
+updates-site/                     独立更新站：publish.php + 由 CI 生成的产物（见 §10.7）
+.github/workflows/release.yml     tag → 测试 → 打包 → Pages → Release
+config/inertia.php                页面目录的真实大小写（见 §13.3）
 ```
 
 ---
@@ -1006,20 +1010,25 @@ node 挂了套餐      → 只下发"当前套餐包含这条线路"的账户
 **更新站不在面板里**。它是仓库里的 `updates-site/`，一个纯静态站点：`publish.php`
 把包、清单、页面一次性生成出来，运行时不需要 PHP，因此也没有动态接口可攻击。
 
-发布由 `.github/workflows/release.yml` 自动完成：推 `v*` tag → 跑测试 → 打发布包 →
-生成更新站 → 部署 GitHub Pages → 附一份到 Release。
+默认托管在 **GitHub Pages**（推 tag 自动发布，见 10.7），也可以手动发布到任何静态主机。
 
 ```
 updates-site/
-├── publish.php        发布工具
+├── publish.php        发布工具（生成下面三样）
 ├── releases/          发布包 zip（CI 生成，不入库）
 ├── api/latest.json    ← 面板轮询的就是这个（静态文件）
+├── releases.json      所有版本的数据（页面和清单都从它生成）
 └── index.html         ← 更新站页面（静态生成）
 ```
 
 **版本号只有一个来源**：仓库根的 `VERSION`。工作流把 tag 写进去，`config/panel.php`
 从它读，`publish.php` 也用同一个数字。所以包和清单不可能对不上——这是刻意设计的，
-否则「面板说自己是 1.0.0、清单说 1.0.1」会导致面板永远认为自己已是最新。
+否则「面板说自己是 1.0.0、清单说 1.0.1」会让面板永远认为自己已是最新。
+
+> **`VERSION` 不能带 BOM。** Windows 的 `Out-File -Encoding utf8` 会写 UTF-8 BOM，
+> 读出来是 `"\u{FEFF}1.0.1"`，`version_compare()` 会把整个版本号判成非法。
+> 读取端已经用 `preg_replace('/^\xEF\xBB\xBF/', ...)` 兜底，`PanelUpdateTest`
+> 里也有一条断言守着；写文件时仍然应该用 `[IO.File]::WriteAllText(..., UTF8Encoding($false))`。
 
 面板侧只做客户端，三件事：
 
@@ -1027,7 +1036,7 @@ updates-site/
 | --- | --- |
 | 记住更新站地址 | `Setting::get('update_manifest_url')`，**后台可改**；`.env` 的 `PANEL_UPDATE_MANIFEST` 只作默认值 |
 | 比对版本 | `PanelUpdater::check()`：`version_compare(latest, current, '>')`，**同版本不算更新** |
-| 应用更新 | `download()` → `apply()`，见 10.7 |
+| 应用更新 | `download()` → `apply()`，见 10.8 |
 
 清单格式（`api/latest.json`）：
 
@@ -1049,8 +1058,47 @@ updates-site/
 | `min_php` | 本机 PHP 太旧时**在下载前就停**：不然覆盖完才发现语法错误，站点直接白屏 |
 | 无鉴权 | 更新站要能被一队面板轮询，加登录就没人能用 |
 | `--notes-file` | Windows 控制台是 GBK，中文 `--notes` 会变乱码；`publish.php` 校验 UTF-8 并拒绝坏字节 |
+| 下载超时 | `download()` 用 `panel.update.download_timeout`（默认 600 秒），**不能**沿用 `check()` 的 8 秒：Guzzle 的 timeout 是整个传输的上限，9 MB 的包在 1 Mbps 上要 80 秒 |
 
-### 10.7 应用更新时的顺序（别调换）
+### 10.7 发布流水线（GitHub Actions）
+
+`.github/workflows/release.yml`，推 `v*.*.*` tag 触发：
+
+```
+git tag v1.0.2 && git push origin v1.0.2
+```
+
+| 步骤 | 做什么 |
+| --- | --- |
+| 取代码 | `git clone`（**不是** `actions/checkout`，原因见下） |
+| 解析版本号 | tag 去掉 `v` 前缀 → 写进 `VERSION`，非法格式直接失败 |
+| 准备环境 | PHP 8.4（含 `pdo_sqlite`）+ Node 22 + `composer install` + `.env`/`APP_KEY` |
+| 构建 | `npm ci && npm run build` |
+| 测试 | `php artisan test --compact`，**挂了就不发版** |
+| 打包 | `php artisan panel:package --with-vendor --output=release/aero-panel-<版本>.zip` |
+| 生成更新站 | `php updates-site/publish.php`（更新说明取自两个 tag 之间的提交标题） |
+| 部署 | `upload-pages-artifact` → 独立 job `deploy-pages` |
+| 发 Release | 把同一个 zip 附到 GitHub Release |
+
+**仓库需要的一次性设置**（少一个就会红）：
+
+1. Settings → Pages → Source 选 **GitHub Actions**
+2. Settings → Actions → General → Workflow permissions 选 **Read and write**（发 Release 用）
+3. 环境 `github-pages` 的部署策略要允许 `v*` tag（默认只允许默认分支，tag 触发的 deploy 会 2 秒内失败、0 个 step）
+4. 配了 Pages 自定义域名时，加仓库变量 `PAGES_BASE_URL=https://你的域名/仓库名`；没配则回退到 `https://<owner>.github.io/<repo>`
+
+**三个必须知道的 CI 细节**（都是踩过的）：
+
+| 现象 | 原因 | 做法 |
+| --- | --- | --- |
+| 第一步 `actions/checkout` 就失败 | 这个仓库是 **SHA-256 对象格式**，checkout 还不支持（且日志要 admin 才能看） | 用 runner 自带的 `git clone` + `git checkout <ref>`，git ≥ 2.29 能处理 SHA-256 |
+| deploy 报 `No artifacts named "github-pages"` | 在**同一个 job** 里先 `upload-pages-artifact` 再 `deploy-pages`，artifact 还没对 deployment API 可见 | artifact 在 build 里上传，deploy 是独立 job（官方形态） |
+| 更新站历史每次被清空 | `releases.json` 没进 `_site`，构建前那一步 `curl` 拿到 404，于是从空数组开始 | 组装 `_site` 时把 `releases.json` 一起带上 |
+
+> 重跑 `gh run rerun` 用的是**原始 commit 里的工作流文件**。改了 workflow 之后想生效，
+> 必须产生一次新 run（新 commit + 重新打 tag），光重跑旧 run 没用。
+
+### 10.8 应用更新时的顺序（别调换）
 
 `PanelUpdater::apply()` 的顺序是有讲究的：
 
@@ -1073,7 +1121,7 @@ updates-site/
 
 ### 11.1 现状
 
-**206 个用例 / 992 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；本轮新增用例只跑过 SQLite）。
+**207 个用例 / 995 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；本轮新增用例只跑过 SQLite）。
 
 ```bash
 php artisan test --compact          # 全量
@@ -1085,7 +1133,7 @@ vendor/bin/phpunit tests/Feature/PanelFlowTest.php
 | --- | --- | --- |
 | `Feature/PanelFlowTest.php` | 44 | 业务主线：注册、登录、下单、支付、续费、订阅、后台 CRUD、权限、限流、对外口径、免费套餐领取上限、订单二次发放、停用账户吊销会话 |
 | `Feature/NodeProvisioningTest.php` | 36 | 生成安装命令（按访问域名生成，不用 `APP_URL`）、令牌过期/复用/不可探测、脚本内容与引号逃逸、HTTPS 守卫排在注册之前、内核镜像源可配、注册建节点、上报 IP 与 `NODE_HOST`、账户下发只含可连接账户、按套餐筛账户、revision 稳定性、ETag/304（304 仍算心跳）、心跳、内网地址标记、节点页在线态、一键安装免参数、端口自动避让、上报国家改名、令牌自带国家码不被覆盖、非法国家码 |
-| `Feature/PanelUpdateTest.php` | 16 | 更新源地址存 settings 且压过 `.env`、后台保存/清空/非法 URL、按保存的地址发请求、新版本判定、同版本不更新、上游 500、`min_php` 太新时拒绝、staging 外归档被拒、sha256 不符、非管理员 403 |
+| `Feature/PanelUpdateTest.php` | 17 | 更新源地址存 settings 且压过 `.env`、后台保存/清空/非法 URL、按保存的地址发请求、新版本判定、同版本不更新、上游 500、`min_php` 太新时拒绝、staging 外归档被拒、sha256 不符、非管理员 403、**版本号来自 `VERSION` 且不含 BOM** |
 | `Feature/InstallerTest.php` | 18 | 安装器校验、指纹、锁、CSRF、版本下限、环境未就绪拒绝提交 |
 | `Feature/AdminFormsTest.php` | 14 | 后台改用户不清空未提交字段、搜索通配符与长度、金额上限、`activePlanName` 过期判定 |
 | `Feature/InstallerHardeningTest.php` | 14 | 令牌不被陌生人覆盖、可见的 `site_url`、半装识别与重建、打包校验失败即非零退出、发布包排除表、切库后重建缓存驱动 |
@@ -1176,6 +1224,10 @@ php artisan panel:package --output=/tmp/x.zip
 ```
 
 产物落在 `release/`，约 **9 MB / 6900 个文件**（含生产 `vendor`）。
+
+> 正式发版走 CI，用的是同一条命令（`--with-vendor --output=release/aero-panel-<版本>.zip`），
+> 见 §10.7。本地打包仍然用于「改完安装器/前端后立刻解压实测」。
+> `release/`、`updates-site/`、`.github/` 都不进发布包（`config/panel.php` 的 `release.exclude`）。
 
 ### 12.1 `--with-vendor` 只打生产依赖
 
@@ -1315,6 +1367,14 @@ vendor/bin/pint --format agent
 | 安装命令执行后报「令牌无效」，但后台显示还有 55 分钟 | 注册成功返回 **201**，脚本只匹配了 200 | `case "$CODE" in 200\|201)`，见 §10.3 |
 | 节点上报偶发丢一段用量 | `statsquery -reset` 先清零再 POST，POST 失败即永久丢失 | 先落 TSV 缓冲（`spool.tsv`），POST 成功才清空，见 §10.3 |
 | 发布包安装到最后一步报 `Database file at path […/database.sqlite] does not exist` | `AppServiceProvider::boot()` 里的 `RateLimiter::for()` 会解析 cache manager，构造 database 缓存驱动时默认连接还是 sqlite 兜底；安装器随后切到 MySQL，这个驱动仍绑着 sqlite，`Setting::put()` 的 `Cache::forget()` 就打到了不存在的 SQLite 文件 | `configureDatabase()` 把 `cache.stores.database.connection` 钉成 mysql 并 `Cache::forgetDriver('database')`。**源码目录里 `database.sqlite` 存在，这条 delete 会"成功"打在错的库上，所以永远复现不出来**——只有解压发布包实测才暴露 |
+| CI 上所有 Inertia 断言报 `page component file [Home] does not exist` | Inertia 包默认找 `resources/js/pages`（**小写**），项目目录是 `Pages`。Windows 文件系统大小写不敏感所以本地全绿，Linux（CI 与生产）一个都找不到 | 加 `config/inertia.php` 显式写 `resource_path('js/Pages')`。**这是跨平台 bug，不是 CI 配置问题** |
+| `VERSION` 明明是 `1.0.1`，测试却说版本号不合法 | `Out-File -Encoding utf8` 在 Windows PowerShell 下写的是**带 BOM** 的 UTF-8，读出来是 `"\u{FEFF}1.0.1"`，`version_compare()` 直接判非法 | 写文件用 `[IO.File]::WriteAllText(..., UTF8Encoding($false))`；读取端已 strip BOM，`PanelUpdateTest` 有断言守着 |
+| 慢网络下更新必然失败（下载到一半超时） | `download()` 沿用了 `check()` 的 8 秒 timeout，而 Guzzle 的 timeout 是**整个传输**的上限 | 拆成 `connectTimeout(15)` + `panel.update.download_timeout`（默认 600 秒），见 §10.6 |
+| Actions 第一步 `actions/checkout` 失败、日志还看不到 | 这个仓库是 **SHA-256 对象格式**，checkout 不支持；Actions 日志接口要求 admin | 用 runner 自带的 `git clone` + `git checkout <ref>`，见 §10.7 |
+| deploy job 2 秒失败、0 个 step、没分配 runner | `github-pages` 环境的部署策略只允许默认分支，而发版是从 tag 触发的 | 给环境加一条 `v*` tag 的部署策略，见 §10.7 |
+| deploy 报 `No artifacts named "github-pages" were found` | 在同一个 job 里先上传 Pages artifact 再部署，artifact 还没对 deployment API 可见 | artifact 在 build 上传、deploy 独立 job 部署，见 §10.7 |
+| 更新站历史每次只剩最新一版 | `_site` 里没带 `releases.json`，构建前那一步 `curl` 拿到 404，于是从空数组开始 | 组装 `_site` 时一起带上 `releases.json`，见 §10.7 |
+| 改了 workflow 重跑，行为却没变 | `gh run rerun` 用的是**原始 commit 里的**工作流文件 | 必须产生新 run（新 commit + 重新打 tag） |
 
 ### 13.4 不要做的事
 
@@ -1332,6 +1392,10 @@ vendor/bin/pint --format agent
 - ❌ 新增会写数据的路由却不给限流（见 §6.4）
 - ❌ 把运营输入直接拼进 `curl … | bash` 的脚本而不先删引号（见 §10.3）
 - ❌ 在节点端（bash）里实现配置逻辑：配置由 `NodeConfigBuilder` 生成，agent 只搬运
+- ❌ 依赖 Windows 的大小写宽容：`resources/js/Pages` 在 Linux 上是**敏感**的（见 §13.3）
+- ❌ 让 `VERSION` 带上 BOM，或用 `Out-File -Encoding utf8` 写它（见 §10.6）
+- ❌ 下载更新包沿用 `check()` 的 8 秒超时（见 §10.6）
+- ❌ 在同一个 job 里上传 Pages artifact 又立刻部署（见 §10.7）
 
 ---
 
@@ -1372,7 +1436,11 @@ vendor/bin/pint --format agent
 | 更新的删除 | 覆盖是"只增不减"：新版本删掉的文件不会被清理，残留文件通常无害，但不要指望更新后目录和发布包完全一致 |
 | 更新期间的可用性 | 覆盖近七千个文件期间面板会短暂不可用，没有维护模式自动切换 |
 | 更新的并发 | 没有加锁：两个管理员同时点"立即更新"会互相踩。单人运维场景够用 |
-| 更新站 | 是仓库里的独立目录 `updates-site/`，**不随面板发布包一起发**（面板是客户端，不需要它） |
+| 更新站 | 是仓库里的独立目录 `updates-site/`，**不随面板发布包一起发**（面板是客户端，不需要它）。当前托管在 GitHub Pages（自定义域名），仓库一变公开，包也随即可被任何人下载 |
+| 更新站的托管 | 绑在 GitHub 上：仓库/账号出问题，更新链就断。想摆脱这一点就把 `updates-site/` 整个目录传到自己的静态主机，只改后台里填的地址 |
+| 仓库对象格式 | 当前仓库是 **SHA-256**（非默认），`actions/checkout` 不支持，工作流用 `git clone` 绕开。老版本 git（< 2.29）克隆不了这个仓库 |
+| 版本号入口 | 只有 tag 一个入口：手动改 `VERSION` 会被工作流覆盖，改 `config/panel.php` 的默认值也没用（它以 `VERSION` 为准） |
+| 更新站的历史 | `releases.json` 由每次构建从**线上站点**取回后合并。站点被清空或换域名，历史就从头开始 |
 | 节点国家识别 | 靠节点自己 `curl ipinfo.io/country`（3 秒超时）。内网机或屏蔽了该域名的机器会保持 `XX`，需要手工改 |
 
 未做的事不要写成"已支持"。如果要补，建议顺序：节点延迟探测 → 流量重置调度 →
@@ -1407,6 +1475,8 @@ vendor/bin/pint --format agent
 | 版本号 | 仓库根 `VERSION`，由工作流从 tag 写入 |
 | 后台更新页 | `app/Http/Controllers/Admin/UpdateController.php` + `resources/js/Pages/Admin/Updates/Index.vue` |
 | 版本号与更新源 | `config/panel.php` 的 `version` / `update`，见 §10.6 |
+| Inertia 页面目录 | `config/inertia.php`（`resources/js/Pages` 的大小写，见 §13.3） |
+| 发布流水线 | `.github/workflows/release.yml`，见 §10.7 |
 | 安装流程 | `app/Support/Installer.php` |
 | 安装页外观 | `resources/views/installer.php` |
 | `.env` 写法 | `app/Support/EnvFile.php` |

@@ -132,7 +132,7 @@ return [
     |
     */
 
-    'version' => env('PANEL_VERSION', trim((string) @file_get_contents(base_path('VERSION'))) ?: '1.0.0'),
+    'version' => env('PANEL_VERSION', trim(preg_replace('/^\xEF\xBB\xBF/', '', (string) @file_get_contents(base_path('VERSION')))) ?: '1.0.0'),
 
     'update' => [
         // Empty means "not configured": the update page then only reports the
