@@ -84,13 +84,15 @@ class SettingsTest extends TestCase
             ->assertOk()
             ->assertInertia(fn (Assert $page) => $page
                 ->where('settings.site_name', 'Aero Nimbus')
-                // 表单要能填五个键，缺一个前端就渲染不出完整表单。
+                // 表单要能填的键，缺一个前端就渲染不出完整表单。
                 ->has('settings', fn (Assert $settings) => $settings
                     ->has('site_name')
                     ->has('site_tagline')
                     ->has('support_email')
                     ->has('theme_preset')
-                    ->has('brand_icon_url'))
+                    ->has('brand_icon_url')
+                    // 邀请返现比例（0 = 关闭），和站点信息共用同一个保存按钮。
+                    ->has('referral_percent'))
                 ->has('presets', 4)
                 // 顺序不做要求：预设表可能来自配置数组的顺序。
                 ->where('presets', fn (Collection $presets): bool => $presets->pluck('key')->sort()->values()->all()

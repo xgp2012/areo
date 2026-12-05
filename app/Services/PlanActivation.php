@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\Setting;
 use App\Models\Subscription;
 use App\Models\User;
 
@@ -65,5 +66,45 @@ final class PlanActivation
 
         // Keep the caller's instance in step with the row that was just written.
         $user->setRawAttributes($account->getAttributes(), true);
+
+        $this->rewardReferrer($account, $order);
+    }
+
+    /**
+     * 给推荐人返现。
+     *
+     * 只在这里发：`activate()` 是**唯一**的结算路径（结账、模拟支付、后台改单
+     * 三条路都走它）。放在别处要么漏发，要么重复发。
+     *
+     * 幂等靠 `subscriptions.referral_rewarded_at`：一张订单只发一次。
+     */
+    private function rewardReferrer(User $account, Subscription $order): void
+    {
+        $percent = (float) Setting::get('referral_percent', 0);
+
+        if ($percent <= 0 || $order->referral_rewarded_at !== null) {
+            return;
+        }
+
+        $referrerId = $account->referred_by;
+
+        // 自己推荐自己不发：注册时 referred_by 来自邀请码，正常不会发生，但别赌。
+        if ($referrerId === null || (int) $referrerId === (int) $account->id) {
+            return;
+        }
+
+        $reward = round((float) $order->amount * $percent / 100, 2);
+
+        if ($reward <= 0) {
+            return;
+        }
+
+        // 原子累加：两个被邀请人同时付款时，读改写会丢掉一笔。
+        User::query()->whereKey($referrerId)->increment('balance', $reward);
+
+        $order->forceFill([
+            'referral_rewarded_at' => now(),
+            'referral_reward' => $reward,
+        ])->save();
     }
 }

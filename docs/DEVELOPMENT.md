@@ -247,7 +247,7 @@ config/inertia.php                页面目录的真实大小写（见 §13.3）
 
 ## 5. 数据模型
 
-**19 张表** + Laravel 自己的 `migrations` 记录表（**10 个迁移文件**）。
+**19 张表** + Laravel 自己的 `migrations` 记录表（**11 个迁移文件**）。
 `users` 在 `0001_01_01_*` 里，业务表在 `create_panel_tables` 里，
 节点接入那几张表（`node_plan` / `node_provision_tokens` / `nodes.last_seen_at`）
 在第二个业务迁移 `2026_02_01_000000_add_node_provisioning_tables` 里，
@@ -1427,7 +1427,32 @@ URL 里另带 `sha1(email)`，改邮箱就让旧链接作废。点开即验证�
 
 **没有做的事**：附件、站内通知/邮件提醒、客服分配、未读标记。
 
-### 10.12 提醒与告警
+### 10.12 退款与邀请返现
+
+两头都是钱，所以两头都留痕、都要防重复。
+
+**退款**（`POST /admin/orders/{order}/refund`）：
+
+- 钱退回**余额**——这个面板的支付是模拟的，没有真实网关可退
+- 订单标记 `refunded`，写 `refunded_at` 与 `refund_amount`
+- **不回收服务周期**：客户可能已经用掉一部分，硬回收等于按全额退款只退一半服务。
+  要停服请管理员自己停用账户（页面上有这句提示）
+- 幂等靠 `isRefundable()`（已支付 + 没退过 + 金额 > 0）：点两次不会退两次钱
+- 已退款的订单**不能再改状态**：改回 `paid` 会凭空多出一份服务，而余额不会扣回来
+
+**邀请返现**（`PlanActivation::rewardReferrer()`）：
+
+- 只在 `activate()` 里发——它是**唯一**的结算路径（结账、模拟支付、后台改单都走它）
+- 比例来自 `settings.referral_percent`（后台站点设置，0 = 关闭）
+- 幂等靠 `subscriptions.referral_rewarded_at`：一张订单只发一次
+- 自己推荐自己不发（正常注册流程不会产生，但不赌）
+- 金额用 `increment` 原子累加：两个被邀请人同时付款时，读改写会丢掉一笔
+
+**已知的不闭环**：订单退款时**不会扣回**已经发给邀请人的奖励。要扣回就得处理
+"邀请人余额已经花掉"的情况（余额不能为负），成本和风险都不小，暂时留着并在这里
+写明。
+
+### 10.13 提醒与告警
 
 两条可选的定时任务，都需要 cron（`routes/console.php` 里注册）：
 
@@ -1462,7 +1487,7 @@ URL 里另带 `sha1(email)`，改邮箱就让旧链接作废。点开即验证�
 
 ### 11.1 现状
 
-**331 个用例 / 1725 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；此后新增的用例只跑过 SQLite）。
+**342 个用例 / 1755 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；此后新增的用例只跑过 SQLite）。
 
 ```bash
 php artisan test --compact          # 全量
@@ -1481,6 +1506,7 @@ vendor/bin/phpunit tests/Feature/PanelFlowTest.php
 | `Feature/TicketTest.php` | 13 | 游客跳登录、只能看到自己的工单、建单（含首条消息）、缺标题被拒、越权读/回复别人的工单 404、追问已关闭的工单自动重开、自己关闭、管理员看全部并回复（`is_staff`）、管理员回复不改状态、关闭/重开、非管理员 403 |
 | `Feature/TrafficIdempotencyTest.php` | 6 | 同一个 `report_id` 只计一次、不同 id 各自计量、不带 id 仍计量、回执记下实际字节与账户数、同 id 不同 payload 以第一次为准、回执按节点隔离 |
 | `Feature/NotificationTest.php` | 14 | 未配 SMTP 时两条命令都空跑、到期提醒只发一次、续费后能重新提醒（拨到新周期末尾才发）、远离到期与停用/已过期账户被跳过、流量 90% 提醒、`traffic_limit = 0` 不提醒、多个掉线节点合成一封邮件、6 小时内不重复告警、健康节点不告警、告警发到配置地址、停用节点不告警 |
+| `Feature/RefundAndReferralTest.php` | 11 | 退款进余额并留痕、不能重复退、未支付不能退、退款后不能改回 paid、非管理员 403、退款后不再是当前套餐；邀请返现按比例进余额、同一订单只发一次、比例为 0 不发、自己推荐自己不返、无推荐人不返 |
 | `Feature/InstallerTest.php` | 18 | 安装器校验、指纹、锁、CSRF、版本下限、环境未就绪拒绝提交 |
 | `Feature/AdminFormsTest.php` | 14 | 后台改用户不清空未提交字段、搜索通配符与长度、金额上限、`activePlanName` 过期判定 |
 | `Feature/InstallerHardeningTest.php` | 14 | 令牌不被陌生人覆盖、可见的 `site_url`、半装识别与重建、打包校验失败即非零退出、发布包排除表、切库后重建缓存驱动 |
@@ -1763,12 +1789,12 @@ vendor/bin/pint --format agent
 | 邮件发送 | 同步发送，**没有队列重试**（`jobs` 表空转）。SMTP 挂掉就是这一封没发出去，用户得自己重发 |
 | 节点延迟探测 | **没有**。只有 `nodes.load` 这个人工/外部写入的负载值 |
 | 流量自动重置 | 有 `traffic_reset_at` 字段，**没有调度任务**去执行重置；买套餐时才会清零 |
-| 邀请奖励 | 只记录 `referred_by` 和统计人数，**没有返利逻辑** |
+| 邀请奖励 | 已接入：被邀请人付款成功后，邀请人按订单金额的 `referral_percent` 返现到余额（0 = 关闭，在后台站点设置里改）。**不回收**：订单退款时不扣回已发的奖励 |
+| 退单 / 退款 | 已接入：退到**余额**（没有真实网关），订单标记 `refunded` 并留 `refunded_at` / `refund_amount`。**不回收**已发出的周期与配额，要停服得手动停用账户 |
 | MariaDB | 代码对 MariaDB 走"版本一律放行"分支，**但未实测** |
 | PHP 8.5 | 未测试。已验证 8.4.13 |
 | 多语言 | 界面固定中文，`APP_LOCALE=zh_CN`；未做 i18n 抽取 |
 | 队列 | 表已建、`QUEUE_CONNECTION=database`，但**没有 Job 类** |
-| 退单 / 退款 | **没有**。把已付订单改成 `cancelled` 不会回收已发的周期与配额，也不会退钱 |
 | 上报幂等 | 已实现：带 `report_id` 的重放不会重复计量，回执保留 7 天。老 agent 不带 id 时没有保护 |
 | 上报的身份 | 节点密钥是共享 bearer token，**不区分**"哪个节点上报的"；节点被删后旧密钥立即失效 |
 | 订阅令牌 | 可轮换，但**不能设置有效期**；`secret`（SS 密码）没有单独的轮换入口 |
@@ -1844,8 +1870,9 @@ vendor/bin/pint --format agent
 | 验证链接落点 / 重发 | `app/Http/Controllers/EmailVerificationController.php` |
 | 密码找回 | `Auth\PasswordResetController.php` + `app/Mail/ResetPasswordMail.php` |
 | 工单（用户端 / 后台） | `TicketController.php` + `Admin\TicketController.php`，见 §10.11 |
-| 到期 / 流量提醒 | `app/Console/Commands/NotifyExpiring.php` + `app/Mail/AccountReminder.php`，见 §10.12 |
-| 掉线告警 | `app/Console/Commands/AlertOfflineNodes.php` + `app/Mail/NodeOfflineAlert.php`，见 §10.12 |
+| 到期 / 流量提醒 | `app/Console/Commands/NotifyExpiring.php` + `app/Mail/AccountReminder.php`，见 §10.13 |
+| 掉线告警 | `app/Console/Commands/AlertOfflineNodes.php` + `app/Mail/NodeOfflineAlert.php`，见 §10.13 |
+| 退款 / 邀请返现 | `Admin\OrderController::refund()` + `PlanActivation::rewardReferrer()`，见 §10.12 |
 | 定时调度 | `routes/console.php`（两条可选任务） |
 | 版本号与更新源 | `config/panel.php` 的 `version` / `update`，见 §10.6 |
 | Inertia 页面目录 | `config/inertia.php`（`resources/js/Pages` 的大小写，见 §13.3） |

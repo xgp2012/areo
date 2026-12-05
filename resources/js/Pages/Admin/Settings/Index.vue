@@ -11,6 +11,7 @@ const props = defineProps({
             site_name: '',
             site_tagline: '',
             support_email: '',
+            referral_percent: 0,
             theme_preset: 'console',
             brand_icon_url: '',
         }),
@@ -37,6 +38,8 @@ const initial = {
     site_name: props.settings?.site_name ?? '',
     site_tagline: props.settings?.site_tagline ?? '',
     support_email: props.settings?.support_email ?? '',
+    /* 0 是"关闭返现"的合法值，所以只能用 ??，不能用 ||。 */
+    referral_percent: props.settings?.referral_percent ?? 0,
     theme_preset: props.settings?.theme_preset || 'console',
     brand_icon_url: props.settings?.brand_icon_url ?? '',
 };
@@ -46,6 +49,7 @@ const form = useForm({
     site_name: initial.site_name,
     site_tagline: initial.site_tagline,
     support_email: initial.support_email,
+    referral_percent: initial.referral_percent,
     theme_preset: initial.theme_preset,
 });
 
@@ -192,6 +196,28 @@ const sendTestMail = () => {
                             <p class="hint">工单与付款问题会引导用户发到这个地址，留空则不显示联系方式。</p>
                             <p v-if="form.errors.support_email" class="field-error">
                                 {{ form.errors.support_email }}
+                            </p>
+                        </div>
+
+                        <div class="field">
+                            <label for="referral-percent" class="field-label">邀请返现比例</label>
+                            <input
+                                id="referral-percent"
+                                v-model="form.referral_percent"
+                                type="number"
+                                class="input percent-input"
+                                min="0"
+                                max="100"
+                                step="0.1"
+                                inputmode="decimal"
+                                :aria-invalid="!!form.errors.referral_percent"
+                            />
+                            <p class="hint">
+                                被邀请人每次付款成功后，邀请人获得订单金额的这个百分比，直接进余额；
+                                <code class="mono">0</code> 表示关闭；上限 100。
+                            </p>
+                            <p v-if="form.errors.referral_percent" class="field-error">
+                                {{ form.errors.referral_percent }}
                             </p>
                         </div>
                     </div>
@@ -580,6 +606,12 @@ const sendTestMail = () => {
 .mono-input {
     font-family: var(--font-mono);
     font-size: 0.8125rem;
+}
+
+/* 百分比就三位数，铺满整行反而不好读。 */
+.percent-input {
+    max-width: 9rem;
+    font-variant-numeric: tabular-nums;
 }
 
 .hint {

@@ -38,6 +38,8 @@ final class SettingController extends Controller
                 'support_email' => Branding::supportEmail(),
                 'theme_preset' => Branding::presetKey(),
                 'brand_icon_url' => Branding::iconUrl() ?? '',
+                // 邀请返现比例（0 = 关闭）。钱的事放在站点设置里，运营者自己定。
+                'referral_percent' => (float) Setting::get('referral_percent', 0),
             ],
             'presets' => Branding::presets(),
             'mail' => MailSettings::all(),
@@ -53,12 +55,15 @@ final class SettingController extends Controller
             // 白名单而不是「任意字符串」：配色是数据驱动的，存进一个不存在的
             // 键会让页面回落到默认色，而运维以为自己改成功了。
             'theme_preset' => ['required', 'string', Rule::in(array_keys((array) config('brand.presets')))],
+            // 返现比例：0 表示关闭。上限 100% 已经够离谱了，再多就是配置错误。
+            'referral_percent' => ['nullable', 'numeric', 'min:0', 'max:100'],
         ]);
 
         Setting::put('site_name', $data['site_name']);
         Setting::put('site_tagline', (string) ($data['site_tagline'] ?? ''));
         Setting::put('support_email', (string) ($data['support_email'] ?? ''));
         Setting::put('theme_preset', $data['theme_preset']);
+        Setting::put('referral_percent', (string) round((float) ($data['referral_percent'] ?? 0), 2));
 
         return back()->with('success', '站点设置已保存。');
     }

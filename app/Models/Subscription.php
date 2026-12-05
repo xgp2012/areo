@@ -18,6 +18,10 @@ class Subscription extends Model
         'status',
         'payment_method',
         'paid_at',
+        'refunded_at',
+        'refund_amount',
+        'referral_rewarded_at',
+        'referral_reward',
         'starts_at',
         'expires_at',
     ];
@@ -27,6 +31,10 @@ class Subscription extends Model
         'traffic_gb' => 'integer',
         'duration_days' => 'integer',
         'paid_at' => 'datetime',
+        'refunded_at' => 'datetime',
+        'refund_amount' => 'decimal:2',
+        'referral_rewarded_at' => 'datetime',
+        'referral_reward' => 'decimal:2',
         'starts_at' => 'datetime',
         'expires_at' => 'datetime',
     ];
@@ -50,5 +58,16 @@ class Subscription extends Model
     public function isPaid(): bool
     {
         return $this->status === 'paid';
+    }
+
+    public function isRefunded(): bool
+    {
+        return $this->refunded_at !== null;
+    }
+
+    /** 只有付过钱、且没退过的订单可以退款。 */
+    public function isRefundable(): bool
+    {
+        return $this->status === 'paid' && ! $this->isRefunded() && (float) $this->amount > 0;
     }
 }

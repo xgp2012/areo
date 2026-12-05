@@ -1,4 +1,5 @@
 <script setup>
+import { ref } from 'vue';
 import { Head, Link, router } from '@inertiajs/vue3';
 import AppLayout from '@/Layouts/AppLayout.vue';
 
@@ -19,6 +20,8 @@ const STATUS_BADGE = {
     paid: { label: '已支付', cls: 'badge badge-signal' },
     pending: { label: '待支付', cls: 'badge badge-warn' },
     cancelled: { label: '已取消', cls: 'badge' },
+    /* 退款后状态会变成 refunded：不给它一个中文名就会露出英文原文。 */
+    refunded: { label: '已退款', cls: 'badge' },
 };
 
 const badgeOf = (status) => STATUS_BADGE[status] ?? { label: status || '—', cls: 'badge' };
@@ -49,6 +52,33 @@ const updateStatus = (order, event) => {
         preserveState: true,
         onError: () => {
             event.target.value = order.status;
+        },
+    });
+};
+
+/* 同一时刻只允许一笔退款在飞，按钮靠这个 id 禁用自己那一行。 */
+const refundingId = ref(null);
+
+/* 退款只把钱退回余额，服务周期不回收——这条差异必须写进确认框，不然容易点错。 */
+const refund = (order) => {
+    if (refundingId.value !== null) {
+        return;
+    }
+
+    const ok = window.confirm(
+        `确认给「${order.user}」的订单 ${order.order_no} 退款 ${order.amount}？`
+        + '钱会直接退回该用户的余额，已经开通的服务周期不会回收。',
+    );
+
+    if (! ok) {
+        return;
+    }
+
+    refundingId.value = order.id;
+    router.post(route('admin.orders.refund', order.id), {}, {
+        preserveScroll: true,
+        onFinish: () => {
+            refundingId.value = null;
         },
     });
 };
@@ -140,26 +170,44 @@ const figure = (value) => (typeof value === 'number' ? value.toLocaleString('en-
                                 <td class="cell-pay">{{ order.payment_method || '—' }}</td>
 
                                 <td>
-                                    <span :class="badgeOf(order.status).cls">{{ badgeOf(order.status).label }}</span>
+                                    <div class="status-cell">
+                                        <span :class="badgeOf(order.status).cls">{{ badgeOf(order.status).label }}</span>
+                                        <span v-if="order.refunded_at && order.status !== 'refunded'" class="badge">
+                                            已退款
+                                        </span>
+                                    </div>
                                 </td>
 
                                 <td class="data faint">{{ order.created_at }}</td>
                                 <td class="data faint">{{ order.paid_at || '—' }}</td>
 
                                 <td class="num">
-                                    <label :for="`order-status-${order.id}`" class="sr-only">
-                                        修改订单 {{ order.order_no }} 的状态
-                                    </label>
-                                    <select
-                                        :id="`order-status-${order.id}`"
-                                        class="select status-select"
-                                        :value="order.status"
-                                        @change="updateStatus(order, $event)"
-                                    >
-                                        <option value="paid">已支付</option>
-                                        <option value="pending">待支付</option>
-                                        <option value="cancelled">已取消</option>
-                                    </select>
+                                    <div class="row-actions">
+                                        <label :for="`order-status-${order.id}`" class="sr-only">
+                                            修改订单 {{ order.order_no }} 的状态
+                                        </label>
+                                        <select
+                                            :id="`order-status-${order.id}`"
+                                            class="select status-select"
+                                            :value="order.status"
+                                            @change="updateStatus(order, $event)"
+                                        >
+                                            <option value="paid">已支付</option>
+                                            <option value="pending">待支付</option>
+                                            <option value="cancelled">已取消</option>
+                                        </select>
+
+                                        <span v-if="order.refunded_at" class="refund-mark">已退款</span>
+                                        <button
+                                            v-else-if="order.refundable === true"
+                                            type="button"
+                                            class="btn btn-danger btn-sm"
+                                            :disabled="refundingId === order.id"
+                                            @click="refund(order)"
+                                        >
+                                            {{ refundingId === order.id ? '退款中…' : '退款' }}
+                                        </button>
+                                    </div>
                                 </td>
                             </tr>
 
@@ -366,6 +414,28 @@ const figure = (value) => (typeof value === 'number' ? value.toLocaleString('en-
     padding: 0.28rem 0.5rem;
     font-size: 0.8125rem;
     border-radius: 7px;
+}
+
+.status-cell {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    flex-wrap: wrap;
+}
+
+/* 状态下拉和退款按钮挤在同一格里：靠右排，换行也不撑破表格。 */
+.row-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.4rem;
+    flex-wrap: wrap;
+}
+
+.refund-mark {
+    font-size: 0.75rem;
+    color: var(--color-faint);
+    white-space: nowrap;
 }
 
 .empty {
