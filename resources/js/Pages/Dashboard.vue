@@ -37,6 +37,30 @@ const rotateSubscription = () => {
     router.post(route('subscription.rotate'), {}, { preserveScroll: true });
 };
 
+/**
+ * 面板会按客户端的 User-Agent 自动选格式，所以裸地址通常够用。这三个按钮是
+ * 「我知道自己要什么」时的出口：地址后面加 `?target=` 就强制成对应格式。
+ */
+const formats = [
+    { target: '', label: 'Base64', hint: 'v2rayN / Shadowrocket 等通用列表格式' },
+    { target: 'clash', label: 'Clash', hint: 'Clash Verge / mihomo / Stash 的完整 YAML' },
+    { target: 'singbox', label: 'sing-box', hint: 'sing-box 的完整 JSON' },
+];
+
+const subscriptionFor = (target) => {
+    if (!props.subscriptionUrl) {
+        return '';
+    }
+
+    if (!target) {
+        return props.subscriptionUrl;
+    }
+
+    const joiner = props.subscriptionUrl.includes('?') ? '&' : '?';
+
+    return `${props.subscriptionUrl}${joiner}target=${target}`;
+};
+
 // 30-day traffic sparkline: normalised to the busiest day, drawn as an area.
 const spark = computed(() => {
     const values = props.series.map((p) => p.total);
@@ -168,13 +192,28 @@ const qrSrc = computed(() => {
 
                 <div class="panel-body sub-body">
                     <p class="sub-note">
-                        把下面这条地址粘贴进任意支持 Shadowsocks 订阅的客户端。节点变更后客户端下次同步即可生效，无需重新导入。
+                        把这条地址粘贴进客户端即可：Clash / mihomo 与 sing-box 会按客户端类型自动拿到对应格式，
+                        v2rayN、Shadowrocket 拿到 Base64 列表。节点变更后客户端下次同步生效，无需重新导入。
                     </p>
 
                     <div class="copy-row">
                         <code class="sub-url data">{{ subscriptionUrl }}</code>
                         <button type="button" class="btn btn-ghost btn-sm" @click="copy(subscriptionUrl, 'url')">
                             {{ copied === 'url' ? '已复制' : '复制' }}
+                        </button>
+                    </div>
+
+                    <div class="format-row">
+                        <span class="format-label">指定格式</span>
+                        <button
+                            v-for="format in formats"
+                            :key="format.target || 'raw'"
+                            type="button"
+                            class="btn btn-quiet btn-sm"
+                            :title="format.hint"
+                            @click="copy(subscriptionFor(format.target), 'fmt-' + format.target)"
+                        >
+                            {{ copied === 'fmt-' + format.target ? '已复制' : format.label }}
                         </button>
                     </div>
 
@@ -456,6 +495,19 @@ const qrSrc = computed(() => {
 .copy-row-quiet {
     border-color: var(--line);
     background: transparent;
+}
+
+.format-row {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    flex-wrap: wrap;
+}
+
+.format-label {
+    font-size: 0.75rem;
+    color: var(--color-faint);
+    margin-right: 0.1rem;
 }
 
 .sub-url {
