@@ -336,7 +336,7 @@ ensure_running() {
 # node re-downloaded the whole client list once a minute.
 # --------------------------------------------------------------------------
 apply_config() {
-    local revision body code tmp accounts
+    local revision body code tmp accounts test_output
     local -a headers=(-H "Authorization: Bearer ${REPORT_TOKEN}" -H 'Accept: application/json')
 
     revision=$(cat "$REVISION_FILE" 2>/dev/null || true)
@@ -390,7 +390,13 @@ apply_config() {
     esac
 
     accounts=$(jq -r '.accounts // 0' < "$body" 2>/dev/null || echo '?')
-    tmp="${XRAY_CONFIG}.new"
+
+    # 临时文件必须以 `.json` 结尾：**Xray 按扩展名判断配置格式**
+    # （日志里那行 `Reading config: &{… Format:json}` 就是它）。叫
+    # `config.json.new` 时扩展名是 `.new`，格式识别不出来，`-test` 直接失败，
+    # 于是每一轮下发都被当成坏配置丢掉，`config.json` 永远不会出现，
+    # Xray 也就永远起不来——节点"在线"但 443 上什么都没有。
+    tmp="${XRAY_CONFIG%.json}.new.json"
 
     if ! jq '.xray_config' < "$body" > "$tmp" 2>/dev/null; then
         log "配置写出失败，保留旧配置"
@@ -399,8 +405,11 @@ apply_config() {
     fi
     rm -f "$body"
 
-    if ! xray run -test -c "$tmp" >/dev/null 2>&1; then
+    if ! test_output=$(xray run -test -c "$tmp" 2>&1); then
         log "新配置未通过校验，保留旧配置"
+        # 把 xray 的原话打出来。只说"未通过校验"等于让人去猜是哪个字段——
+        # 上面那个扩展名问题就是因为这句话被吞掉，才查了这么久。
+        printf '%s\n' "$test_output" | tail -n 3 >&2
         rm -f "$tmp"
         return 1
     fi

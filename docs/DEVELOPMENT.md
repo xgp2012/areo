@@ -276,7 +276,7 @@ tests/
 ├── TestCase.php                  在 setUp 里写测试用安装锁（见 §11.2）
 ├── Unit/                         Format / EnvFile / NodeConfigBuilder / RealityProbe /
 │                                 NodeLatencyProbe（纯逻辑，不启框架）
-└── Feature/                      30 个类（+ Unit 6 个 = 36 个类）/ 386 个用例，见 §11.1
+└── Feature/                      30 个类（+ Unit 6 个 = 36 个类）/ 388 个用例，见 §11.1
 
 deploy/                           nginx.conf / rewrite.conf 示例
 install.sh                        宝塔上的一次性准备脚本
@@ -1118,6 +1118,12 @@ curl -fsSL https://你的面板/nodes/install/<token> | bash
 agent 只负责 `jq '.xray_config' > tmp` → `xray run -test` → `mv` → `systemctl restart xray`。
 配置校验失败就保留旧配置，节点不会因为一次坏下发而整台掉线。
 
+> **临时文件必须叫 `*.json`**：Xray 按**扩展名**判断配置格式（启动日志里那行
+> `Reading config: &{Name:… Format:json}` 就是它）。叫 `config.json.new` 时扩展名是
+> `.new`，格式识别不出来，`-test` 必然失败——于是每一轮下发都被当成坏配置丢掉，
+> `config.json` 永远不出现，节点「在线」但 443 上什么都没有。校验失败时还要把
+> xray 的原话（stderr 末 3 行）打进日志，否则只剩一句「未通过校验」，没人能反推出原因。
+
 > 为什么用 restart 而不是热加载：Xray 改 inbound 用户要走 `xray api adu/rmu`，
 > 那是又一条要维护的路径；restart 只在 revision 变化时发生（通常几分钟一次），
 > 换来的是"配置正确"这件事只在一个地方实现。
@@ -1664,7 +1670,7 @@ QuotaPeriod::resetIfDue()  traffic_used = 0，重置时刻往后推一个周期
 
 ### 11.1 现状
 
-**386 个用例 / 1903 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；此后新增的用例只跑过 SQLite）。
+**388 个用例 / 1908 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；此后新增的用例只跑过 SQLite）。
 
 ```bash
 php artisan test --compact          # 全量
@@ -1675,7 +1681,7 @@ vendor/bin/phpunit tests/Feature/PanelFlowTest.php
 | 文件 | 用例 | 覆盖 |
 | --- | --- | --- |
 | `Feature/PanelFlowTest.php` | 47 | 业务主线：注册、登录、下单、支付、续费、订阅、后台 CRUD、权限、限流、对外口径、免费套餐领取上限、订单二次发放、停用账户吊销会话、控制台套餐名的过期判定、后台用户列表取最新已付订单 |
-| `Feature/NodeProvisioningTest.php` | 38 | 生成安装命令（按访问域名生成，不用 `APP_URL`）、令牌过期/复用/不可探测、脚本内容与引号逃逸、内核源默认值不得被单引号包住（`:-'` 负向断言）、下载失败不得伪装成成功、HTTPS 守卫排在注册之前、内核镜像源可配、注册建节点、上报 IP 与 `NODE_HOST`、账户下发只含可连接账户、按套餐筛账户、revision 稳定性、ETag/304（304 仍算心跳）、心跳、内网地址标记、节点页在线态、一键安装免参数、端口自动避让、上报国家改名、令牌自带国家码不被覆盖、非法国家码 |
+| `Feature/NodeProvisioningTest.php` | 40 | 生成安装命令（按访问域名生成，不用 `APP_URL`）、令牌过期/复用/不可探测、脚本内容与引号逃逸、内核源默认值不得被单引号包住（`:-'` 负向断言）、下载失败不得伪装成成功、配置临时文件必须是 `*.json`（Xray 按扩展名判格式）、校验失败要打出 xray 原文、HTTPS 守卫排在注册之前、内核镜像源可配、注册建节点、上报 IP 与 `NODE_HOST`、账户下发只含可连接账户、按套餐筛账户、revision 稳定性、ETag/304（304 仍算心跳）、心跳、内网地址标记、节点页在线态、一键安装免参数、端口自动避让、上报国家改名、令牌自带国家码不被覆盖、非法国家码 |
 | `Feature/PanelUpdateTest.php` | 17 | 更新源地址存 settings 且压过 `.env`、后台保存/清空/非法 URL、按保存的地址发请求、新版本判定、同版本不更新、上游 500、`min_php` 太新时拒绝、staging 外归档被拒、sha256 不符、非管理员 403、**版本号来自 `VERSION` 且不含 BOM** |
 | `Feature/SettingsTest.php` | 14 | 站点设置：游客/非管理员拦截、五个键回显、保存落库、超长名称与非法配色被拒且不落半份、图标上传（PNG 生效、`.php` 与 SVG 被挡、删除后回落内置）、站点名与配色进共享 props、配色落进 Blade 外壳的 CSS 变量与 `theme-color`、默认 favicon 是内置机翼标 |
 | `Feature/MailSettingsTest.php` | 16 | SMTP 保存与回显、密码加密入库、留空不改密码、端口/加密方式校验、`apply()` 只在配好时写 config、注册发信（强制验证关/开两种分支）、未验证不能登录、签名链接验证并登录、签名被改判 403、重发不泄露邮箱是否存在、测试邮件发送与未配置报错 |
@@ -1982,6 +1988,7 @@ vendor/bin/pint --format agent
 | 节点安装卡在「安装 Xray…」，两条 `curl: (3) URL rejected: Port number was not a decimal number between 0 and 65535` | 默认值写成 `${XRAY_RELEASE_API:-'https://…'}`，而**双引号里那对单引号是字面字符**，curl 收到的是 `'https://…'`（带引号），`'https` 被当协议、后半截被当非法端口 | 默认值先落进 `XRAY_*_DEFAULT` 再 `"${VAR:-$DEFAULT}"`；`NodeProvisioningTest` 里有 `:-'` 的负向断言守着 |
 | 下载不到官方安装脚本，却报「无法确定 Xray 版本」 | `bash -c "$(curl …)"`：curl 失败时命令替换是空串，而 `bash -c ""` **返回 0**，于是失败被当成成功、回退分支也不触发 | 落盘 → 判 `[ -s "$script" ]` → `bash "$script" @ install < /dev/null`，见 §10.3 |
 | Clash Verge 导入订阅报 `invalid type: string "dmxIc3M6Ly8…", expected a YAML mapping` | 客户端导入远程订阅时**不带** `?target=clash`，面板按默认给了 Base64 的 URI 列表，客户端却按 YAML 解析 | 订阅接口按 User-Agent 协商格式（clash/mihomo/stash → YAML，sing-box/SFA… → JSON），并加 `Vary: User-Agent`，见 §10.1 |
+| 节点「在线」但 443 没监听、延迟永远测不了、客户端全超时；`journalctl -u aero-node` 每 64 秒一句「新配置未通过校验」 | agent 把新配置写成 `config.json.new`，而 **Xray 按扩展名判格式**，`.new` 认不出来 → `-test` 必然失败 → `config.json` 永远不出现 → Xray 从未启动 | 临时文件用 `${XRAY_CONFIG%.json}.new.json`；校验失败时把 xray 的 stderr 末 3 行打进日志，见 §10.4 |
 | 安装命令执行后报「令牌无效」，但后台显示还有 55 分钟 | 注册成功返回 **201**，脚本只匹配了 200 | `case "$CODE" in 200\|201)`，见 §10.3 |
 | 节点上报偶发丢一段用量 | `statsquery -reset` 先清零再 POST，POST 失败即永久丢失 | 先落 TSV 缓冲（`spool.tsv`），POST 成功才清空，见 §10.3 |
 | 发布包安装到最后一步报 `Database file at path […/database.sqlite] does not exist` | `AppServiceProvider::boot()` 里的 `RateLimiter::for()` 会解析 cache manager，构造 database 缓存驱动时默认连接还是 sqlite 兜底；安装器随后切到 MySQL，这个驱动仍绑着 sqlite，`Setting::put()` 的 `Cache::forget()` 就打到了不存在的 SQLite 文件 | `configureDatabase()` 把 `cache.stores.database.connection` 钉成 mysql 并 `Cache::forgetDriver('database')`。**源码目录里 `database.sqlite` 存在，这条 delete 会"成功"打在错的库上，所以永远复现不出来**——只有解压发布包实测才暴露 |

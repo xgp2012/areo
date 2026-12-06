@@ -204,6 +204,31 @@ class NodeProvisioningTest extends TestCase
         $this->assertStringContainsString('[ ! -s "$script" ]', $script);
     }
 
+    /**
+     * 回归：agent 曾把新配置写成 `config.json.new`，而 Xray **按扩展名判断格式**
+     * （`.new` 认不出来），`-test` 必然失败 —— 于是每一轮下发都被丢弃，
+     * `config.json` 永远不出现，节点"在线"却一条线路都连不上。
+     */
+    public function test_the_agent_validates_a_json_suffixed_temp_file(): void
+    {
+        $token = $this->issue();
+        $script = $this->get(route('nodes.install', ['token' => $token->token]))->getContent();
+
+        $this->assertStringContainsString('tmp="${XRAY_CONFIG%.json}.new.json"', $script);
+        $this->assertStringNotContainsString('tmp="${XRAY_CONFIG}.new"', $script);
+    }
+
+    public function test_the_agent_prints_the_kernel_error_when_a_config_is_rejected(): void
+    {
+        $token = $this->issue();
+        $script = $this->get(route('nodes.install', ['token' => $token->token]))->getContent();
+
+        // 把 xray 的 stderr 留着，别再只留一句"未通过校验"。
+        $this->assertStringContainsString('xray run -test -c "$tmp" 2>&1', $script);
+        $this->assertStringNotContainsString('xray run -test -c "$tmp" >/dev/null 2>&1', $script);
+        $this->assertStringContainsString('tail -n 3 >&2', $script);
+    }
+
     public function test_a_non_admin_cannot_mint_an_install_command(): void
     {
         $this->actingAs($this->member())
