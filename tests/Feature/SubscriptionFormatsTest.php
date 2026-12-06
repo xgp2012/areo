@@ -318,4 +318,99 @@ class SubscriptionFormatsTest extends TestCase
         $this->assertStringContainsString('ss://', $decoded);
         $this->assertStringContainsString('jp.example.com:8388', $decoded);
     }
+
+    /* ------------------------------------------------------------------ */
+    /* 按 User-Agent 自动识别格式 */
+    /* ------------------------------------------------------------------ */
+
+    /**
+     * 回归：Clash Verge / mihomo 导入订阅时**不带** target 参数，拿到 base64 的
+     * URI 列表会直接报 "invalid type: string …, expected a YAML mapping"，
+     * 用户看到的就是「导入订阅失败」。
+     */
+    public function test_a_clash_client_gets_yaml_without_asking_for_it(): void
+    {
+        $user = $this->member();
+        $this->node(['name' => 'Tokyo', 'host' => 'jp.example.com', 'port' => 8388]);
+
+        $response = $this->withHeader('User-Agent', 'clash-verge/v2.4.2')
+            ->get(route('subscription.show', $user->sub_token))
+            ->assertOk();
+
+        $this->assertStringContainsString('text/yaml', (string) $response->headers->get('Content-Type'));
+
+        $body = $response->getContent();
+
+        $this->assertStringContainsString('proxies:', $body);
+        $this->assertStringContainsString('    type: ss', $body);
+        $this->assertStringContainsString('    server: "jp.example.com"', $body);
+    }
+
+    public function test_a_sing_box_client_gets_json_without_asking_for_it(): void
+    {
+        $user = $this->member();
+        $this->node(['name' => 'Tokyo']);
+
+        $response = $this->withHeader('User-Agent', 'SFA/1.11.0 (Sing-Box)')
+            ->get(route('subscription.show', $user->sub_token))
+            ->assertOk();
+
+        $this->assertStringContainsString('application/json', (string) $response->headers->get('Content-Type'));
+
+        $config = json_decode($response->getContent(), true, 512, JSON_THROW_ON_ERROR);
+
+        // 有节点时 outbounds 是「节点… → selector → direct」，所以按类型找而不是按下标。
+        $types = array_column($config['outbounds'], 'type');
+
+        $this->assertContains('shadowsocks', $types);
+        $this->assertContains('selector', $types);
+        $this->assertSame('节点选择', $config['route']['final']);
+    }
+
+    public function test_an_unrecognised_client_still_gets_the_base64_list(): void
+    {
+        $user = $this->member();
+        $this->node(['name' => 'Tokyo', 'host' => 'jp.example.com', 'port' => 8388]);
+
+        $response = $this->withHeader('User-Agent', 'v2rayN/6.42')
+            ->get(route('subscription.show', $user->sub_token))
+            ->assertOk();
+
+        $this->assertStringContainsString('text/plain', (string) $response->headers->get('Content-Type'));
+        $this->assertStringContainsString('ss://', base64_decode($response->getContent()));
+    }
+
+    public function test_an_explicit_target_wins_over_the_user_agent(): void
+    {
+        $user = $this->member();
+        $this->node(['name' => 'Tokyo']);
+
+        $response = $this->withHeader('User-Agent', 'clash-verge/v2.4.2')
+            ->get(route('subscription.show', $user->sub_token).'?target=singbox')
+            ->assertOk();
+
+        $this->assertStringContainsString('application/json', (string) $response->headers->get('Content-Type'));
+    }
+
+    /**
+     * 同一串 URL 现在按客户端返回不同格式，缓存必须按 User-Agent 分开，
+     * 否则 CDN 会把 base64 列表喂给 Clash。
+     */
+    public function test_every_subscription_response_varies_on_the_user_agent(): void
+    {
+        $user = $this->member();
+        $this->node(['name' => 'Tokyo']);
+
+        foreach (['clash-verge/v2.4.2', 'SFA/1.11.0', 'v2rayN/6.42'] as $agent) {
+            $response = $this->withHeader('User-Agent', $agent)
+                ->get(route('subscription.show', $user->sub_token))
+                ->assertOk();
+
+            $this->assertStringContainsString(
+                'User-Agent',
+                (string) $response->headers->get('Vary'),
+                '缺少 Vary: User-Agent，客户端是 '.$agent,
+            );
+        }
+    }
 }

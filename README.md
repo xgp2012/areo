@@ -1072,13 +1072,25 @@ Profile-Update-Interval: 12
 
 ### 给 Clash / sing-box 用的格式
 
-同一个地址加 `?target=` 就能拿到客户端自己的格式：
+**直接把订阅地址粘进客户端就行**——面板会按客户端的 User-Agent 自动给它要的格式：
+
+| 客户端 | 拿到 |
+| --- | --- |
+| Clash Verge / mihomo / ClashX / FlClash / Stash | 完整 Clash YAML（`proxies` / `proxy-groups` / `rules`） |
+| sing-box（SFA / SFI / SFM / SFT） | 完整 sing-box JSON（`outbounds` / `route`） |
+| v2rayN / v2rayNG / Shadowrocket / 其他 | Base64 的 URI 列表 |
+
+想强制指定格式，就在地址后面加 `?target=`（它优先于 User-Agent）：
 
 | 参数 | 返回 | Content-Type |
 | --- | --- | --- |
-| （不带） | Base64 的 URI 列表 | `text/plain` |
-| `?target=clash` | 完整 Clash / mihomo YAML（含 `proxies` / `proxy-groups` / `rules`） | `text/yaml` |
-| `?target=singbox` | 完整 sing-box JSON（含 `outbounds` / `route`） | `application/json` |
+| （不带） | 按 User-Agent 自动选，认不出来给 Base64 | 随格式 |
+| `?target=clash` | 完整 Clash / mihomo YAML | `text/yaml` |
+| `?target=singbox` | 完整 sing-box JSON | `application/json` |
+
+> 如果客户端报 `invalid type: string …, expected a YAML mapping`，说明它拿到的是
+> Base64 列表却按 YAML 解析——先确认面板是不是这一版（旧版只认 `?target=`），
+> 临时办法是手动在地址后加 `?target=clash`。
 
 三种格式都带 `Subscription-Userinfo`，客户端能统一显示已用流量。账户不可用时三种格式
 都返回 200 加一个**仍然合法**的空配置（Clash 只有 DIRECT、sing-box 只有 direct）——
@@ -1236,7 +1248,7 @@ cd D:\TZZ\sspanel
 D:\TZZ\tools\php84\php.exe artisan test
 ```
 
-覆盖 381 个用例（1882 个断言）：首页渲染、首页统计随数据库变化、套餐订阅数取自真实已付订单、
+覆盖 386 个用例（1903 个断言）：首页渲染、首页统计随数据库变化、套餐订阅数取自真实已付订单、
 注册、登录、登录页实时统计、停用拒登、停用账户当场吊销会话（含 remember-me）、
 登录 / 注册 / 下单 / 订阅轮询限流、
 下单支付、余额不足与透支、免费套餐发货与每账户一次领取上限、续费叠加剩余天数、
@@ -1251,7 +1263,7 @@ D:\TZZ\tools\php84\php.exe artisan test
 字段校验 / `.env` 转义往返 / 中断后续装 / 错误密码不能顶替管理员 / 数据库版本下限与 5.7 判定）。
 
 测试默认跑在 SQLite 内存库上（见 `phpunit.xml`），不依赖 MySQL，因此不会污染开发数据。
-**全量 381 个用例目前只在 SQLite 上跑过**；此前那批 50 个用例已在真实 MySQL 5.7.43
+**全量 386 个用例目前只在 SQLite 上跑过**；此前那批 50 个用例已在真实 MySQL 5.7.43
 与 8.0.29 上跑通，见下一节。
 
 ---

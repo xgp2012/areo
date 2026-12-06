@@ -276,7 +276,7 @@ tests/
 ├── TestCase.php                  在 setUp 里写测试用安装锁（见 §11.2）
 ├── Unit/                         Format / EnvFile / NodeConfigBuilder / RealityProbe /
 │                                 NodeLatencyProbe（纯逻辑，不启框架）
-└── Feature/                      30 个类（+ Unit 6 个 = 36 个类）/ 381 个用例，见 §11.1
+└── Feature/                      30 个类（+ Unit 6 个 = 36 个类）/ 386 个用例，见 §11.1
 
 deploy/                           nginx.conf / rewrite.conf 示例
 install.sh                        宝塔上的一次性准备脚本
@@ -922,10 +922,29 @@ GET /subscription/{sub_token}
 Content-Type: text/plain; charset=utf-8
 Subscription-Userinfo: upload=0; download=<used>; total=<limit>; expire=<ts>
 Profile-Update-Interval: 12          # 仅正常时
+Vary: User-Agent                     # 格式按客户端变，缓存必须跟着分开
 ```
 
 **不可用时返回 200 + 空 payload 而不是 4xx**，因为客户端把 4xx 当成"订阅失效"
 会弹错误，而空列表是客户端能安静处理的。
+
+#### 格式协商：`?target=` 优先，否则看 User-Agent
+
+同一串地址返回三种格式，选择顺序是 **显式 `?target=` → User-Agent → 默认 Base64**：
+
+| 客户端 | 判定依据 | 拿到 |
+| --- | --- | --- |
+| Clash Verge / mihomo / ClashX / FlClash / Stash | UA 含 `clash` / `mihomo` / `stash` | Clash YAML |
+| sing-box 系（SFA / SFI / SFM / SFT） | UA 含 `sing-box` 或 `sfa/` `sfi/` `sfm/` `sft/` | sing-box JSON |
+| v2rayN / v2rayNG / Shadowrocket / 其他 | 认不出来 | Base64 URI 列表 |
+
+**为什么必须嗅 UA**：Clash Verge 导入远程订阅时**不带** `?target=clash`，拿到
+Base64 列表会直接报 `invalid type: string …, expected a YAML mapping`，用户看到的
+就是「导入订阅失败」——现象在客户端，原因在服务端少了这一步协商。这个 bug 有过
+一次回归用例守着（`test_a_clash_client_gets_yaml_without_asking_for_it`）。
+
+`Vary: User-Agent` 不是可选项：格式随 UA 变，中间只要有 CDN 或反向代理缓存，
+缺它就会把 Base64 喂给 Clash，表现为「有人能导入、有人不能」，几乎无法归因。
 
 `ss://` 链接格式（`SubscriptionLinkBuilder::link()`）：
 
@@ -1385,7 +1404,7 @@ TLS 1.3 或下线，伪装就**静默**失效——面板没有任何异常，�
 
 | target | 形态 | Content-Type |
 | --- | --- | --- |
-| 无 | Base64 URI 列表（原行为） | `text/plain` |
+| 无 | 按 User-Agent 猜；猜不出来给 Base64 URI 列表（原行为） | `text/plain` |
 | `clash` | mihomo YAML：`proxies` + `proxy-groups` + `rules` | `text/yaml` |
 | `singbox` | sing-box JSON：`outbounds` + `route.final` | `application/json` |
 
@@ -1397,7 +1416,8 @@ TLS 1.3 或下线，伪装就**静默**失效——面板没有任何异常，�
 2. **账户不可用时仍然返回合法文档**：Clash 只剩 `DIRECT`、sing-box 只剩 `direct`。
    客户端拿到坏 YAML 会直接报错，比"没有节点"更糟。
 
-未知 `target` 回落到默认 Base64，不返回 4xx：老客户端可能带垃圾参数。
+未知 `target` 不返回 4xx（老客户端可能带垃圾参数），而是转去按 User-Agent 猜；
+两边都认不出来才回落到 Base64。协商规则见 §10.1。
 
 ### 10.10 邮件与注册验证
 
@@ -1644,7 +1664,7 @@ QuotaPeriod::resetIfDue()  traffic_used = 0，重置时刻往后推一个周期
 
 ### 11.1 现状
 
-**381 个用例 / 1882 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；此后新增的用例只跑过 SQLite）。
+**386 个用例 / 1903 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；此后新增的用例只跑过 SQLite）。
 
 ```bash
 php artisan test --compact          # 全量
@@ -1680,7 +1700,7 @@ vendor/bin/phpunit tests/Feature/PanelFlowTest.php
 | `Feature/InstallerResumeTest.php` | 5 | 断点续装的三种分支 |
 | `Unit/NodeConfigBuilderTest.php` | 7 | 每个账户一个 client、`stats`/`policy` 编码成对象而非数组、API 只听 127.0.0.1、空账户仍生成合法配置；REALITY 的 `realitySettings`（`serverNames`/`shortIds` 必须是数组）、WebSocket 的 `wsSettings.path`、空账户在三种协议下都合法 |
 | `Feature/NodeProtocolTest.php` | 8 | 三种协议的订阅 URI（`ss://` 与 `vless://` 的 `pbk`/`sid`/`sni`/`flow`/`path`）、后台建 REALITY 节点且私钥不出现在 props、WebSocket 节点带自己的 path、非法协议被拒、一键安装把协议带进令牌、REALITY 节点必须有 `dest` |
-| `Feature/SubscriptionFormatsTest.php` | 10 | Clash / sing-box 两种完整配置、REALITY 的 `reality-opts`、WebSocket 不带 `tls`、名字里含引号与冒号不破坏 YAML、账户不可用时仍返回合法空文档、未知 target 回落默认格式 |
+| `Feature/SubscriptionFormatsTest.php` | 15 | Clash / sing-box 两种完整配置、REALITY 的 `reality-opts`、WebSocket 不带 `tls`、名字里含引号与冒号不破坏 YAML、账户不可用时仍返回合法空文档、未知 target 回落默认格式；按 User-Agent 自动给 Clash YAML / sing-box JSON、认不出来的客户端仍拿 Base64、显式 `?target=` 压过 UA、三种格式都带 `Vary: User-Agent` |
 | `Feature/RealityDestTest.php` | 11 | 轮换密钥（公钥/私钥/short id 全变且探测结果被清空）、对非 REALITY 节点拒绝轮换、非管理员 403、探测命令写入正常/异常结果、异常时退出码非零、只检查 REALITY 节点、节点页暴露探测结果且不含私钥；结果新鲜时不重探、Shadowsocks 节点永不探、后台「立即检测」写入结果、目标异常时回显 error |
 | `Feature/PanelUpdateSafetyTest.php` | 7 | 清单版本与包内 `VERSION` 不一致时拒绝（且不产生备份）、版本一致时能过这一关、包里没有 VERSION 时不比对、并发更新被锁拒绝、无备份时回滚被拒、`latestBackup()` 取最新一份、更新页暴露备份与维护模式状态 |
 | `Unit/RealityProbeTest.php` | 6 | TLS 1.3 才算正常、只支持 1.2 判异常、握手失败带原因、每个 serverNames 都要过、无端口默认 443、空目标不发起连接 |
@@ -1961,6 +1981,7 @@ vendor/bin/pint --format agent
 | 节点脚本里 `apt-get` 卡住、后面的命令全没跑 | 脚本本身是从 stdin 喂进来的（`curl … \| bash`），交互式 apt 把剩余脚本吃掉了 | 所有包管理调用都 `< /dev/null`，见 §10.3 |
 | 节点安装卡在「安装 Xray…」，两条 `curl: (3) URL rejected: Port number was not a decimal number between 0 and 65535` | 默认值写成 `${XRAY_RELEASE_API:-'https://…'}`，而**双引号里那对单引号是字面字符**，curl 收到的是 `'https://…'`（带引号），`'https` 被当协议、后半截被当非法端口 | 默认值先落进 `XRAY_*_DEFAULT` 再 `"${VAR:-$DEFAULT}"`；`NodeProvisioningTest` 里有 `:-'` 的负向断言守着 |
 | 下载不到官方安装脚本，却报「无法确定 Xray 版本」 | `bash -c "$(curl …)"`：curl 失败时命令替换是空串，而 `bash -c ""` **返回 0**，于是失败被当成成功、回退分支也不触发 | 落盘 → 判 `[ -s "$script" ]` → `bash "$script" @ install < /dev/null`，见 §10.3 |
+| Clash Verge 导入订阅报 `invalid type: string "dmxIc3M6Ly8…", expected a YAML mapping` | 客户端导入远程订阅时**不带** `?target=clash`，面板按默认给了 Base64 的 URI 列表，客户端却按 YAML 解析 | 订阅接口按 User-Agent 协商格式（clash/mihomo/stash → YAML，sing-box/SFA… → JSON），并加 `Vary: User-Agent`，见 §10.1 |
 | 安装命令执行后报「令牌无效」，但后台显示还有 55 分钟 | 注册成功返回 **201**，脚本只匹配了 200 | `case "$CODE" in 200\|201)`，见 §10.3 |
 | 节点上报偶发丢一段用量 | `statsquery -reset` 先清零再 POST，POST 失败即永久丢失 | 先落 TSV 缓冲（`spool.tsv`），POST 成功才清空，见 §10.3 |
 | 发布包安装到最后一步报 `Database file at path […/database.sqlite] does not exist` | `AppServiceProvider::boot()` 里的 `RateLimiter::for()` 会解析 cache manager，构造 database 缓存驱动时默认连接还是 sqlite 兜底；安装器随后切到 MySQL，这个驱动仍绑着 sqlite，`Setting::put()` 的 `Cache::forget()` 就打到了不存在的 SQLite 文件 | `configureDatabase()` 把 `cache.stores.database.connection` 钉成 mysql 并 `Cache::forgetDriver('database')`。**源码目录里 `database.sqlite` 存在，这条 delete 会"成功"打在错的库上，所以永远复现不出来**——只有解压发布包实测才暴露 |

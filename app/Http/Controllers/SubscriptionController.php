@@ -32,6 +32,18 @@ class SubscriptionController extends Controller
         $target = is_string($target) ? strtolower(trim($target)) : '';
 
         /*
+         * 没给（或给了不认识的）target 时按 User-Agent 猜一次。
+         *
+         * 这不是锦上添花：Clash Verge / mihomo 导入订阅时**不带** target 参数，
+         * 拿到 base64 的 URI 列表会直接报
+         * "invalid type: string …, expected a YAML mapping"，用户看到的就是
+         * 「导入订阅失败」。猜不出来的客户端仍然拿默认的 base64 列表。
+         */
+        if (! in_array($target, ['clash', 'singbox'], true)) {
+            $target = $this->targetFromUserAgent($request->userAgent());
+        }
+
+        /*
          * 未知的 target 回落到默认的 base64 列表，而不是 400：老客户端会带上
          * 各种自己发明的参数，拒绝只会让它们一条节点都拿不到。
          *
@@ -49,6 +61,33 @@ class SubscriptionController extends Controller
             ]),
             default => $this->plain($user, $builder),
         };
+    }
+
+    /**
+     * 按 User-Agent 判断客户端要哪种格式，认不出来就返回空串（走默认格式）。
+     *
+     * 只匹配各家真正会发的名字：`clash` 一个词就覆盖了 Clash Verge / Clash
+     * Verge Rev / Clash for Windows / ClashX / FlClash / Clash Meta 这一整片；
+     * `stash` 与 Clash 兼容同一份 YAML。sing-box 系客户端发的是 `SFA/1.11.0`
+     * 这种短名，所以两种写法都要认。
+     */
+    private function targetFromUserAgent(?string $userAgent): string
+    {
+        $agent = strtolower((string) $userAgent);
+
+        foreach (['clash', 'mihomo', 'stash'] as $needle) {
+            if (str_contains($agent, $needle)) {
+                return 'clash';
+            }
+        }
+
+        foreach (['sing-box', 'sfa/', 'sfi/', 'sfm/', 'sft/'] as $needle) {
+            if (str_contains($agent, $needle)) {
+                return 'singbox';
+            }
+        }
+
+        return '';
     }
 
     /** 默认订阅：base64 编码的分享链接列表，行为与加 target 之前完全一致。 */
@@ -69,6 +108,10 @@ class SubscriptionController extends Controller
     /**
      * 三种格式共用的流量头。客户端拿它显示「已用 / 总量 / 到期」。
      *
+     * `Vary: User-Agent` 不是可选项：同一个地址现在会按客户端返回不同格式，
+     * 中间只要有 CDN / 反向代理缓存，缺这个头就会把 base64 列表喂给 Clash，
+     * 而现象是「有些人导入失败、有些人正常」——几乎无法归因。
+     *
      * @return array<string, string>
      */
     private function headers(User $user): array
@@ -80,6 +123,7 @@ class SubscriptionController extends Controller
                 $user->traffic_limit,
                 $user->expired_at?->timestamp ?? 0,
             ),
+            'Vary' => 'User-Agent',
         ];
     }
 }
