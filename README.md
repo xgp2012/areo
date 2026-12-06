@@ -792,6 +792,7 @@ PANEL_XRAY_RELEASE_API=https://你的镜像/api/releases/latest
 
 - 加密方式只用 `aes-256-gcm` / `aes-128-gcm` / `chacha20-ietf-poly1305`（`2022-blake3-*` 会因为面板用随机串当密码而起不来）
 - 节点机器上 `systemctl status aero-node`、`journalctl -u aero-node -f` 是唯一需要看的东西
+- **一条命令自检**：`/usr/local/bin/aero-node-agent.sh --check` —— 列出内核版本、两个服务状态、端口是否在听、配置文件、revision、流量缓冲、配置能否通过校验、面板是否可达。有失败项时退出码非零，适合写进监控
 
 ---
 
@@ -1249,7 +1250,7 @@ cd D:\TZZ\sspanel
 D:\TZZ\tools\php84\php.exe artisan test
 ```
 
-覆盖 399 个用例（1950 个断言）：首页渲染、首页统计随数据库变化、套餐订阅数取自真实已付订单、
+覆盖 404 个用例（1964 个断言）：首页渲染、首页统计随数据库变化、套餐订阅数取自真实已付订单、
 注册、登录、登录页实时统计、停用拒登、停用账户当场吊销会话（含 remember-me）、
 登录 / 注册 / 下单 / 订阅轮询限流、
 下单支付、余额不足与透支、免费套餐发货与每账户一次领取上限、续费叠加剩余天数、
@@ -1264,7 +1265,7 @@ D:\TZZ\tools\php84\php.exe artisan test
 字段校验 / `.env` 转义往返 / 中断后续装 / 错误密码不能顶替管理员 / 数据库版本下限与 5.7 判定）。
 
 测试默认跑在 SQLite 内存库上（见 `phpunit.xml`），不依赖 MySQL，因此不会污染开发数据。
-**全量 399 个用例目前只在 SQLite 上跑过**；此前那批 50 个用例已在真实 MySQL 5.7.43
+**全量 404 个用例目前只在 SQLite 上跑过**；此前那批 50 个用例已在真实 MySQL 5.7.43
 与 8.0.29 上跑通，见下一节。
 
 ---

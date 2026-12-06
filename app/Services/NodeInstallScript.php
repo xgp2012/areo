@@ -213,6 +213,9 @@ install_xray_fallback() {
 Description=Xray Service
 After=network-online.target
 Wants=network-online.target
+# 崩溃循环时别无限重启烧 CPU：5 分钟内 10 次就停下，留给人看日志。
+StartLimitIntervalSec=300
+StartLimitBurst=10
 
 [Service]
 Type=simple
@@ -296,6 +299,9 @@ log "地址不对（CDN / 反代后面很常见）时：用 NODE_HOST=你的域�
 
 mkdir -p "$(dirname "$XRAY_CONFIG")" "$CONF_DIR"
 
+# 端口先记一份：agent 在第一次成功应用配置之前也要知道该校验哪个端口。
+printf '%s' "$NODE_PORT" > "${CONF_DIR}/port"
+
 # --------------------------------------------------------------------------
 # Agent
 # --------------------------------------------------------------------------
@@ -318,8 +324,25 @@ cat > "$AGENT_PATH" <<'AGENT'
 #
 set -uo pipefail
 
+# 运行期配置。文件缺失或键不全时给出明确原因并退出：以前这里直接 `.` 一个不存在的
+# 文件，接着 `set -u` 会在第一次用到 `$REPORT_TOKEN` 时抛 "unbound variable"，
+# 日志里看不出是"没装完"还是"配置被删了"。
+ENV_FILE=/etc/aero-node/agent.env
+
+if [ ! -r "$ENV_FILE" ]; then
+    printf '[aero-agent] 缺少 %s：这台机器还没完成安装，请重新执行面板给出的安装命令\n' "$ENV_FILE" >&2
+    exit 1
+fi
+
 # shellcheck disable=SC1091
-. /etc/aero-node/agent.env
+. "$ENV_FILE"
+
+for key in PANEL_URL NODE_ID REPORT_URL REPORT_TOKEN USERS_URL XRAY_API; do
+    if [ -z "${!key:-}" ]; then
+        printf '[aero-agent] %s 里缺少 %s，请重新执行面板给出的安装命令\n' "$ENV_FILE" "$key" >&2
+        exit 1
+    fi
+done
 
 XRAY_CONFIG=/usr/local/etc/xray/config.json
 REVISION_FILE=/etc/aero-node/users.revision
@@ -329,11 +352,61 @@ SYNC_INTERVAL="${SYNC_INTERVAL:-60}"
 
 log() { printf '[aero-agent] %s\n' "$*"; }
 
+# 这个节点该监听的端口：以面板下发的配置为准，读不到才退回安装时记下的值。
+node_port() {
+    local port
+    port=$(jq -r '.inbounds[0].port // empty' "$XRAY_CONFIG" 2>/dev/null || true)
+    [ -n "$port" ] || port=$(cat /etc/aero-node/port 2>/dev/null || true)
+    printf '%s' "${port:-}"
+}
+
+# 进程活着不等于端口在听：配置写错、端口被占、绑定失败时 `is-active` 会骗人。
+# 端口或 ss 都拿不到时返回真——不能把"查不了"当成"坏了"，否则会误回滚好配置。
+port_listening() {
+    local port
+    port=$(node_port)
+    [ -n "$port" ] || return 0
+    command -v ss >/dev/null 2>&1 || return 0
+    ss -lntH "sport = :${port}" 2>/dev/null | grep -q .
+}
+
+# 起不来的时候把 xray 自己的话捞出来，别让人去猜。
+xray_journal_tail() {
+    journalctl -u xray -n 5 --no-pager 2>/dev/null | sed 's/^/    /' >&2 || true
+}
+
+# spool 是本地缓冲：面板长时间不可达时它会一直长，撑爆磁盘比丢一段流量严重得多。
+spool_guard() {
+    local max=$((8 * 1024 * 1024))
+    local size
+    size=$(stat -c %s "$SPOOL_FILE" 2>/dev/null || echo 0)
+    [ "$size" -gt "$max" ] || return 0
+    log "流量缓冲已超过 8 MB（面板可能长时间不可达），只保留最近 20000 行"
+    tail -n 20000 "$SPOOL_FILE" > "${SPOOL_FILE}.tmp" 2>/dev/null && mv -f "${SPOOL_FILE}.tmp" "$SPOOL_FILE"
+}
+
 ensure_running() {
-    if ! systemctl is-active --quiet xray; then
-        log "Xray 未在运行，尝试启动"
-        systemctl start xray || log "启动失败，下一轮重试"
+    if systemctl is-active --quiet xray && port_listening; then
+        return 0
     fi
+
+    if systemctl is-active --quiet xray; then
+        # 进程在、端口不在：典型是绑定失败（端口被占）或配置指向了别的端口。
+        log "Xray 进程在跑但 $(node_port) 端口没在监听，重启一次"
+    else
+        log "Xray 未在运行，尝试启动"
+    fi
+
+    timeout 20 systemctl restart xray || log "重启命令失败或超时"
+    sleep 2
+
+    if systemctl is-active --quiet xray && port_listening; then
+        return 0
+    fi
+
+    log "Xray 仍未就绪（服务 $(systemctl is-active xray 2>/dev/null || true)，端口 $(node_port) 未监听），最近的日志："
+    xray_journal_tail
+    return 1
 }
 
 # --------------------------------------------------------------------------
@@ -419,7 +492,7 @@ apply_config() {
     fi
     rm -f "$body"
 
-    if ! test_output=$(xray run -test -c "$tmp" 2>&1); then
+    if ! test_output=$(timeout 20 xray run -test -c "$tmp" 2>&1); then
         log "新配置未通过校验，保留旧配置"
         # 把 xray 的原话打出来。只说"未通过校验"等于让人去猜是哪个字段——
         # 上面那个扩展名问题就是因为这句话被吞掉，才查了这么久。
@@ -432,17 +505,18 @@ apply_config() {
     [ -f "$XRAY_CONFIG" ] && cp -f "$XRAY_CONFIG" "${XRAY_CONFIG}.bak"
 
     mv "$tmp" "$XRAY_CONFIG"
-    systemctl restart xray
+    timeout 20 systemctl restart xray || true
     sleep 2
 
-    # A config can pass `-test` and still fail to bind (port already taken, bad
-    # path). Without this check the node goes dark and the panel only shows
-    # "offline" with no reason attached.
-    if ! systemctl is-active --quiet xray; then
-        log "新配置启动失败，回滚到上一份"
+    # 配置能过 `-test` 仍然可能起不来：端口被占、路径写错、绑定失败。
+    # 而且 `is-active` 只说进程在，不说端口在——两个都要查，否则节点会静默变黑，
+    # 面板上只剩一句"离线"，没有任何原因可查。
+    if ! systemctl is-active --quiet xray || ! port_listening; then
+        log "新配置没有真正起来（服务 $(systemctl is-active xray 2>/dev/null || true)，端口 $(node_port) 未监听），回滚到上一份"
+        xray_journal_tail
         if [ -f "${XRAY_CONFIG}.bak" ]; then
             cp -f "${XRAY_CONFIG}.bak" "$XRAY_CONFIG"
-            systemctl restart xray || log "回滚后仍未起来，请查 journalctl -u xray"
+            timeout 20 systemctl restart xray || log "回滚后仍未起来，请查 journalctl -u xray"
         fi
         return 1
     fi
@@ -459,6 +533,8 @@ apply_config() {
 # summing it needs nothing but awk, which is on every host this script targets.
 # --------------------------------------------------------------------------
 collect_traffic() {
+    spool_guard
+
     xray api statsquery --server="${XRAY_API}" -pattern 'user>>>' -reset 2>/dev/null \
         | awk '
             /name: / {
@@ -532,6 +608,65 @@ flush_traffic() {
     return 1
 }
 
+# --------------------------------------------------------------------------
+# 自检：`aero-node-agent.sh --check` 一次性回答"这台机器现在到底怎么了"。
+# 出问题时不必再一条条敲命令——今天排查那个扩展名问题，就是靠人工拼这些检查。
+# --------------------------------------------------------------------------
+self_check() {
+    local port rc=0 code lines bytes
+
+    port=$(node_port)
+
+    lines=0
+    bytes=0
+    if [ -f "$SPOOL_FILE" ]; then
+        lines=$(wc -l < "$SPOOL_FILE" 2>/dev/null || echo 0)
+        bytes=$(stat -c %s "$SPOOL_FILE" 2>/dev/null || echo 0)
+    fi
+
+    printf '\n[aero] 节点自检（%s）\n' "$(date '+%F %T')"
+    printf '  内核版本：%s\n' "$(xray version 2>/dev/null | head -n1 || echo '未安装')"
+    printf '  xray 服务：%s\n' "$(systemctl is-active xray 2>/dev/null || true)"
+    printf '  agent 服务：%s\n' "$(systemctl is-active aero-node 2>/dev/null || true)"
+    if [ -z "$port" ]; then
+        printf '  监听端口：未知（还没有配置文件，也没记下端口）\n'
+    else
+        printf '  监听端口：%s → %s\n' "$port" "$(port_listening && echo 在监听 || echo '没在监听')"
+    fi
+    printf '  配置文件：%s\n' "$([ -s "$XRAY_CONFIG" ] && echo "$XRAY_CONFIG（$(stat -c %s "$XRAY_CONFIG") 字节）" || echo 不存在)"
+    printf '  revision：%s\n' "$(cat "$REVISION_FILE" 2>/dev/null || echo '（还没成功应用过配置）')"
+    printf '  流量缓冲：%s 行 / %s 字节\n' "$lines" "$bytes"
+
+    if [ -s "$XRAY_CONFIG" ]; then
+        if timeout 20 xray run -test -c "$XRAY_CONFIG" >/dev/null 2>&1; then
+            printf '  配置校验：通过\n'
+        else
+            printf '  配置校验：失败\n'
+            rc=1
+        fi
+    else
+        printf '  配置校验：无法校验（没有配置文件）\n'
+        rc=1
+    fi
+
+    # curl 连不上时自己也会打印 000，别再 `|| echo 000` 叠成 "000000"。
+    code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 \
+        -H "Authorization: Bearer ${REPORT_TOKEN}" -H 'Accept: application/json' \
+        "${USERS_URL}" 2>/dev/null || true)
+    code=${code:-000}
+    printf '  面板连通：HTTP %s\n' "$code"
+    [ "$code" = "200" ] || [ "$code" = "304" ] || rc=1
+
+    printf '\n'
+    [ "$rc" -eq 0 ] && printf '[aero] 一切正常\n\n' || printf '[aero] 有问题，上面标失败的那几项就是原因\n\n'
+
+    return "$rc"
+}
+
+case "${1:-}" in
+    --check|check) self_check; exit $? ;;
+esac
+
 log "启动，面板 ${PANEL_URL}，节点 #${NODE_ID}"
 while :; do
     apply_config || true
@@ -548,6 +683,8 @@ cat > /etc/systemd/system/aero-node.service <<'UNIT'
 Description=Aero Panel node agent
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=20
 
 [Service]
 Type=simple
@@ -570,6 +707,7 @@ log "安装完成。"
 log "  节点：#${NODE_ID} ${NODE_NAME}"
 log "  地址：${NODE_HOST_REPORTED}   端口：${NODE_PORT}（${NODE_LABEL}）"
 log "  服务：systemctl status aero-node / journalctl -u aero-node -f"
+log "  自检：/usr/local/bin/aero-node-agent.sh --check（一条命令列出内核、监听、配置、面板连通）"
 log "  面板会在 1 分钟内把该节点标记为在线。"
 BASH;
     }

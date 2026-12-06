@@ -255,6 +255,68 @@ class NodeProvisioningTest extends TestCase
         $this->assertStringContainsString('X-Kernel-State: ${kernel}', $script);
     }
 
+    /* ------------------------------------------------------------------ */
+    /* 稳定性：进程活着 ≠ 端口在听 */
+    /* ------------------------------------------------------------------ */
+
+    /**
+     * 回归：agent 以前只看 `systemctl is-active`。配置写坏、端口被占时进程能
+     * "活着"，端口却没人监听，节点静默变黑——今天那个 `.new` 扩展名问题就是
+     * 这样藏了几天。
+     */
+    public function test_the_agent_verifies_the_port_is_really_listening(): void
+    {
+        $token = $this->issue();
+        $script = $this->get(route('nodes.install', ['token' => $token->token]))->getContent();
+
+        $this->assertStringContainsString('port_listening()', $script);
+        $this->assertStringContainsString('! systemctl is-active --quiet xray || ! port_listening', $script);
+        // 查不了（没有 ss、端口未知）时不能判成"坏了"，否则会误回滚好配置。
+        $this->assertStringContainsString('command -v ss >/dev/null 2>&1 || return 0', $script);
+    }
+
+    public function test_the_kernel_config_test_is_time_boxed(): void
+    {
+        $token = $this->issue();
+        $script = $this->get(route('nodes.install', ['token' => $token->token]))->getContent();
+
+        $this->assertStringContainsString('timeout 20 xray run -test', $script);
+        $this->assertStringContainsString('timeout 20 systemctl restart xray', $script);
+    }
+
+    /** 面板长时间不可达时 spool 会一直长；撑爆磁盘比丢一段流量严重得多。 */
+    public function test_the_agent_caps_its_local_traffic_spool(): void
+    {
+        $token = $this->issue();
+        $script = $this->get(route('nodes.install', ['token' => $token->token]))->getContent();
+
+        $this->assertStringContainsString('spool_guard()', $script);
+        $this->assertStringContainsString('tail -n 20000', $script);
+        $this->assertStringContainsString('8 * 1024 * 1024', $script);
+    }
+
+    /** 崩溃循环要能被 systemd 拦住，别无限重启烧 CPU。 */
+    public function test_both_units_survive_a_crash_loop(): void
+    {
+        $token = $this->issue();
+        $script = $this->get(route('nodes.install', ['token' => $token->token]))->getContent();
+
+        $this->assertSame(2, substr_count($script, 'StartLimitBurst'), '两个 unit 都要有重启上限');
+        $this->assertSame(2, substr_count($script, 'StartLimitIntervalSec=300'));
+    }
+
+    /** 出问题时一条命令就能拿到全部事实，不必再人工拼检查。 */
+    public function test_the_agent_ships_a_self_check_mode(): void
+    {
+        $token = $this->issue();
+        $script = $this->get(route('nodes.install', ['token' => $token->token]))->getContent();
+
+        $this->assertStringContainsString('self_check()', $script);
+        $this->assertStringContainsString('--check|check) self_check', $script);
+        $this->assertStringContainsString('配置校验：', $script);
+        $this->assertStringContainsString('面板连通：HTTP', $script);
+    }
+
     public function test_a_non_admin_cannot_mint_an_install_command(): void
     {
         $this->actingAs($this->member())
