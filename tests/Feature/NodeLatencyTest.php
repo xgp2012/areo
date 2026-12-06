@@ -97,6 +97,31 @@ class NodeLatencyTest extends TestCase
                 ->has('nodes.0.latency_checked_at'));
     }
 
+    /**
+     * NAT 后面 `port` 只在内网可达，探它必然超时。测的必须是对外端口，
+     * 否则面板永远显示「测过但连不上」，而客户其实连得好好的。
+     */
+    public function test_the_probe_targets_the_public_port_of_a_nat_node(): void
+    {
+        $node = $this->node(['port' => 8443, 'public_port' => 30001]);
+
+        $seen = [];
+
+        $this->app->instance(NodeLatencyProbe::class, new NodeLatencyProbe(
+            1.0,
+            static function (string $host, int $port) use (&$seen): ?int {
+                $seen[] = $host.':'.$port;
+
+                return 7;
+            },
+        ));
+
+        $this->artisan('panel:check-latency')->assertExitCode(0);
+
+        $this->assertSame(['hk.example.com:30001'], $seen);
+        $this->assertSame(7, $node->fresh()->latency_ms);
+    }
+
     /* ------------------------------------------------------------------ */
     /* 辅助 */
     /* ------------------------------------------------------------------ */

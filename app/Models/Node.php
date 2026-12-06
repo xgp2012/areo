@@ -17,6 +17,8 @@ class Node extends Model
         'country_code',
         'host',
         'port',
+        // NAT 映射时客户端该连的端口；留空表示与 `port` 相同。
+        'public_port',
         'method',
         'protocol',
         'password',
@@ -51,6 +53,7 @@ class Node extends Model
     protected $casts = [
         'is_active' => 'boolean',
         'port' => 'integer',
+        'public_port' => 'integer',
         'rate' => 'integer',
         'load' => 'integer',
         'traffic_cap_gb' => 'integer',
@@ -248,6 +251,27 @@ class Node extends Model
     public function scopeOrdered(Builder $query): Builder
     {
         return $query->orderBy('sort')->orderBy('id');
+    }
+
+    /**
+     * 客户端该连的端口。
+     *
+     * `port` 是**监听**端口（写进 Xray 配置），这个方法返回**对外**端口（写进
+     * 订阅链接、也做延迟探测的目标）。NAT 后面两者常常不同：外网端口由服务商
+     * 指定，例如外网 30001 → 内网 8443。没填 `public_port` 时返回 `port`，
+     * 所以没有 NAT 的节点行为完全不变。
+     */
+    public function publicPort(): int
+    {
+        $public = (int) ($this->public_port ?? 0);
+
+        return $public > 0 ? $public : (int) $this->port;
+    }
+
+    /** 是否配了与监听端口不同的对外端口（NAT 映射）。 */
+    public function hasMappedPort(): bool
+    {
+        return $this->publicPort() !== (int) $this->port;
     }
 
     /** Colour-coded health used in the UI. */

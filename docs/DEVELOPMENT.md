@@ -276,7 +276,7 @@ tests/
 ├── TestCase.php                  在 setUp 里写测试用安装锁（见 §11.2）
 ├── Unit/                         Format / EnvFile / NodeConfigBuilder / RealityProbe /
 │                                 NodeLatencyProbe（纯逻辑，不启框架）
-└── Feature/                      30 个类（+ Unit 6 个 = 36 个类）/ 388 个用例，见 §11.1
+└── Feature/                      30 个类（+ Unit 6 个 = 36 个类）/ 392 个用例，见 §11.1
 
 deploy/                           nginx.conf / rewrite.conf 示例
 install.sh                        宝塔上的一次性准备脚本
@@ -356,6 +356,8 @@ node_provision_tokens  一次性安装令牌，兑换后写 used_at 并指向新
 | `traffic_cap_gb` | 流量上限（GB），`0` = 不限量。**已真正生效**，见 §10.14 |
 | `traffic_used_bytes` | 该节点累计已转发字节，由流量上报原子累加（冗余计数器，见 §10.14） |
 | `rate` | 倍率（100 = 1.0x） |
+| `port` | **监听**端口：写进 Xray 的 inbound，只在内网可达 |
+| `public_port` | **对外**端口（NAT 映射）。留空 = 与 `port` 相同；订阅链接与延迟探测一律走 `Node::publicPort()`，见 §10.9 |
 | `last_seen_at` | agent 每次拉账户列表时由面板写入；`isOnline()` = 3 分钟内有心跳 |
 | `protocol` | `shadowsocks`（默认）/ `vless-reality` / `vless-ws`，决定生成哪个 inbound，见 §10.9 |
 | `reality_*` | REALITY 的私钥 / 公钥 / short id / 伪装目标 / SNI 列表，由面板在创建时生成，见 §10.9 |
@@ -953,6 +955,21 @@ ss://base64url(method:secret)@host:port#urlencode(node_name)
 ```
 
 `base64url` = 标准 base64 把 `+/` 换成 `-_` 并去掉尾部 `=`。
+
+#### 链接里的端口是「对外端口」，不是监听端口
+
+`port` 是节点上 Xray 的**监听**端口，`public_port` 才是客户端该连的**对外**端口。
+NAT 后面两者常常不同（外网 30001 → 内网 8443），写错的那一半在订阅里就是一个
+永远连不上的端口，而面板看不出任何异常。
+
+三处必须走 `Node::publicPort()`（留空时返回 `port`，所以没有 NAT 的节点行为不变）：
+
+| 位置 | 用错会怎样 |
+| --- | --- |
+| `SubscriptionLinkBuilder`（`ss://` / `vless://`） | 客户端连内网端口，全部超时 |
+| `SubscriptionFormats`（Clash `port:` / sing-box `server_port`） | 同上 |
+| `panel:check-latency` 的探测目标 | 面板永远显示「测过但连不上」 |
+| `NodeConfigBuilder` 的 inbound | **这一处必须用 `port`**：它决定 Xray 监听哪个端口 |
 
 **令牌可以轮换**：`POST /subscription/rotate`（登录用户，只作用于自己）换掉 `sub_token`，
 旧地址立刻 404。只换令牌、不动 `secret`，所以客户端里已导入的节点在重新同步前仍然可用 ——
@@ -1670,7 +1687,7 @@ QuotaPeriod::resetIfDue()  traffic_used = 0，重置时刻往后推一个周期
 
 ### 11.1 现状
 
-**388 个用例 / 1908 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；此后新增的用例只跑过 SQLite）。
+**392 个用例 / 1929 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；此后新增的用例只跑过 SQLite）。
 
 ```bash
 php artisan test --compact          # 全量
@@ -1692,7 +1709,7 @@ vendor/bin/phpunit tests/Feature/PanelFlowTest.php
 | `Feature/RefundAndReferralTest.php` | 11 | 退款进余额并留痕、不能重复退、未支付不能退、退款后不能改回 paid、非管理员 403、退款后不再是当前套餐；邀请返现按比例进余额、同一订单只发一次、比例为 0 不发、自己推荐自己不返、无推荐人不返 |
 | `Feature/NodeTrafficCapTest.php` | 7 | 上报累加节点计数器、重放不累加、超限节点不进订阅、超限节点拿到空账户表、未超限仍正常下发、`cap = 0` 不限量、后台展示已用与百分比 |
 | `Feature/QuotaPeriodTest.php` | 9 | 下单按套餐写入重置时刻、无周期则清空、续费时重置点跟着叠加上去、到点清零、未到点不动、过期账户不重置、跨多个周期推到未来、重置清空提醒标记、订阅轮询触发重置 |
-| `Feature/NodeLatencyTest.php` | 6 | 可达写延迟、连不上仍标记"测过"、停用节点跳过、`--node` 只测一个、`--dry-run` 不写库、后台暴露延迟 |
+| `Feature/NodeLatencyTest.php` | 7 | 可达写延迟、连不上仍标记"测过"、停用节点跳过、`--node` 只测一个、`--dry-run` 不写库、后台暴露延迟 |
 | `Feature/BackupTest.php` | 6 | 生成备份文件、dump 含 users 与种子数据、跳过 cache/sessions、`--keep=2` 只留两份、`--dry-run` 不写文件、gzip 压缩 |
 | `Feature/TicketMailTest.php` | 5 | 客服回复发信给工单所有者、正文转义且保留换行、未配 SMTP 不发、用户回复不发、邮件炸了也不丢回复 |
 | `Unit/NodeLatencyProbeTest.php` | 4 | 成功返回连接器值、失败返回 null、空主机不连接、端口越界不连接 |
@@ -1705,8 +1722,8 @@ vendor/bin/phpunit tests/Feature/PanelFlowTest.php
 | `Feature/ReportingTest.php` | 7 | 30 天曲线按天求和、曲线与合计一致、展示时区分桶、`recorded_on` 时区、空账户、收入曲线按本地日分桶、**图表不得逐行取流量**（只允许聚合查询） |
 | `Feature/InstallerResumeTest.php` | 5 | 断点续装的三种分支 |
 | `Unit/NodeConfigBuilderTest.php` | 7 | 每个账户一个 client、`stats`/`policy` 编码成对象而非数组、API 只听 127.0.0.1、空账户仍生成合法配置；REALITY 的 `realitySettings`（`serverNames`/`shortIds` 必须是数组）、WebSocket 的 `wsSettings.path`、空账户在三种协议下都合法 |
-| `Feature/NodeProtocolTest.php` | 8 | 三种协议的订阅 URI（`ss://` 与 `vless://` 的 `pbk`/`sid`/`sni`/`flow`/`path`）、后台建 REALITY 节点且私钥不出现在 props、WebSocket 节点带自己的 path、非法协议被拒、一键安装把协议带进令牌、REALITY 节点必须有 `dest` |
-| `Feature/SubscriptionFormatsTest.php` | 15 | Clash / sing-box 两种完整配置、REALITY 的 `reality-opts`、WebSocket 不带 `tls`、名字里含引号与冒号不破坏 YAML、账户不可用时仍返回合法空文档、未知 target 回落默认格式；按 User-Agent 自动给 Clash YAML / sing-box JSON、认不出来的客户端仍拿 Base64、显式 `?target=` 压过 UA、三种格式都带 `Vary: User-Agent` |
+| `Feature/NodeProtocolTest.php` | 9 | 三种协议的订阅 URI（`ss://` 与 `vless://` 的 `pbk`/`sid`/`sni`/`flow`/`path`）、后台建 REALITY 节点且私钥不出现在 props、WebSocket 节点带自己的 path、非法协议被拒、一键安装把协议带进令牌、REALITY 节点必须有 `dest` |
+| `Feature/SubscriptionFormatsTest.php` | 17 | Clash / sing-box 两种完整配置、REALITY 的 `reality-opts`、WebSocket 不带 `tls`、名字里含引号与冒号不破坏 YAML、账户不可用时仍返回合法空文档、未知 target 回落默认格式；按 User-Agent 自动给 Clash YAML / sing-box JSON、认不出来的客户端仍拿 Base64、显式 `?target=` 压过 UA、三种格式都带 `Vary: User-Agent` |
 | `Feature/RealityDestTest.php` | 11 | 轮换密钥（公钥/私钥/short id 全变且探测结果被清空）、对非 REALITY 节点拒绝轮换、非管理员 403、探测命令写入正常/异常结果、异常时退出码非零、只检查 REALITY 节点、节点页暴露探测结果且不含私钥；结果新鲜时不重探、Shadowsocks 节点永不探、后台「立即检测」写入结果、目标异常时回显 error |
 | `Feature/PanelUpdateSafetyTest.php` | 7 | 清单版本与包内 `VERSION` 不一致时拒绝（且不产生备份）、版本一致时能过这一关、包里没有 VERSION 时不比对、并发更新被锁拒绝、无备份时回滚被拒、`latestBackup()` 取最新一份、更新页暴露备份与维护模式状态 |
 | `Unit/RealityProbeTest.php` | 6 | TLS 1.3 才算正常、只支持 1.2 判异常、握手失败带原因、每个 serverNames 都要过、无端口默认 443、空目标不发起连接 |
@@ -1989,6 +2006,7 @@ vendor/bin/pint --format agent
 | 下载不到官方安装脚本，却报「无法确定 Xray 版本」 | `bash -c "$(curl …)"`：curl 失败时命令替换是空串，而 `bash -c ""` **返回 0**，于是失败被当成成功、回退分支也不触发 | 落盘 → 判 `[ -s "$script" ]` → `bash "$script" @ install < /dev/null`，见 §10.3 |
 | Clash Verge 导入订阅报 `invalid type: string "dmxIc3M6Ly8…", expected a YAML mapping` | 客户端导入远程订阅时**不带** `?target=clash`，面板按默认给了 Base64 的 URI 列表，客户端却按 YAML 解析 | 订阅接口按 User-Agent 协商格式（clash/mihomo/stash → YAML，sing-box/SFA… → JSON），并加 `Vary: User-Agent`，见 §10.1 |
 | 节点「在线」但 443 没监听、延迟永远测不了、客户端全超时；`journalctl -u aero-node` 每 64 秒一句「新配置未通过校验」 | agent 把新配置写成 `config.json.new`，而 **Xray 按扩展名判格式**，`.new` 认不出来 → `-test` 必然失败 → `config.json` 永远不出现 → Xray 从未启动 | 临时文件用 `${XRAY_CONFIG%.json}.new.json`；校验失败时把 xray 的 stderr 末 3 行打进日志，见 §10.4 |
+| NAT 后面的节点：客户端全部超时、面板延迟测不了、订阅里的端口连不上 | `port` 同时被当成"监听端口"和"客户端要连的端口"，而 NAT 的外网端口由服务商指定（外网 30001 → 内网 8443） | 新增 `nodes.public_port`，订阅与延迟探测走 `Node::publicPort()`，inbound 仍用 `port`，见 §10.1 |
 | 安装命令执行后报「令牌无效」，但后台显示还有 55 分钟 | 注册成功返回 **201**，脚本只匹配了 200 | `case "$CODE" in 200\|201)`，见 §10.3 |
 | 节点上报偶发丢一段用量 | `statsquery -reset` 先清零再 POST，POST 失败即永久丢失 | 先落 TSV 缓冲（`spool.tsv`），POST 成功才清空，见 §10.3 |
 | 发布包安装到最后一步报 `Database file at path […/database.sqlite] does not exist` | `AppServiceProvider::boot()` 里的 `RateLimiter::for()` 会解析 cache manager，构造 database 缓存驱动时默认连接还是 sqlite 兜底；安装器随后切到 MySQL，这个驱动仍绑着 sqlite，`Setting::put()` 的 `Cache::forget()` 就打到了不存在的 SQLite 文件 | `configureDatabase()` 把 `cache.stores.database.connection` 钉成 mysql 并 `Cache::forgetDriver('database')`。**源码目录里 `database.sqlite` 存在，这条 delete 会"成功"打在错的库上，所以永远复现不出来**——只有解压发布包实测才暴露 |

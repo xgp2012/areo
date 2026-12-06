@@ -28,6 +28,9 @@ class NodeController extends Controller
                 'country_code' => $node->country_code,
                 'host' => $node->host,
                 'port' => $node->port,
+                // NAT 映射：客户端实际要连的端口。为空表示与 `port` 相同。
+                'public_port' => $node->public_port,
+                'public_port_effective' => $node->publicPort(),
                 'method' => $node->method,
                 // 协议决定客户端拿到 ss:// 还是 vless://，也决定下面几个字段有没有值。
                 'protocol' => $node->protocol,
@@ -233,6 +236,11 @@ class NodeController extends Controller
             'country_code' => ['required', 'string', 'size:2'],
             'host' => ['required', 'string', 'max:120'],
             'port' => ['required', 'integer', 'min:1', 'max:65535'],
+            /*
+             * NAT 映射：外网端口由服务商指定，与内网监听端口不同。留空表示
+             * 两者相同（没有 NAT 的机器就是这种情况）。
+             */
+            'public_port' => ['nullable', 'integer', 'min:1', 'max:65535'],
             // 加密方式只对 shadowsocks 有意义；VLESS 节点留空即沿用列默认值。
             'method' => ['nullable', 'string', 'max:32'],
             'protocol' => ['nullable', 'string', Rule::in(NodeProtocol::keys())],

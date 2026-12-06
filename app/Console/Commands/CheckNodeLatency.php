@@ -48,11 +48,16 @@ final class CheckNodeLatency extends Command
 
         foreach ($nodes as $node) {
             $host = (string) $node->host;
-            $port = (int) $node->port;
+            // 探的是**对外**端口：NAT 后面 `port` 只在内网可达，测它永远超时。
+            $port = $node->publicPort();
 
             $latency = $probe->measure($host, $port);
 
             $line = sprintf('#%d %s %s:%d', $node->id, (string) $node->name, $host, $port);
+
+            if ($node->hasMappedPort()) {
+                $line .= sprintf('（内网监听 %d）', (int) $node->port);
+            }
 
             if ($latency === null) {
                 $this->warn($line.' — 连不上');

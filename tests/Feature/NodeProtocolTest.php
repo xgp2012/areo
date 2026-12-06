@@ -201,6 +201,46 @@ class NodeProtocolTest extends TestCase
         $this->assertStringNotContainsString($node->reality_private_key, $page->getContent());
     }
 
+    /**
+     * NAT 映射：外网端口由服务商指定，与节点上 Xray 的监听端口不同。
+     * 后台要能存，也要能在清空后回落成监听端口。
+     */
+    public function test_admin_can_record_and_clear_a_nats_public_port(): void
+    {
+        $admin = $this->admin();
+
+        $payload = [
+            'name' => 'NAT',
+            'group' => '亚太',
+            'country_code' => 'HK',
+            'host' => 'nat.example.com',
+            'port' => 8443,
+            'public_port' => 30001,
+            'method' => 'aes-256-gcm',
+            'protocol' => 'shadowsocks',
+            'is_active' => true,
+        ];
+
+        $this->actingAs($admin)->post(route('admin.nodes.store'), $payload)->assertRedirect();
+
+        $node = Node::sole();
+
+        $this->assertSame(8443, $node->port);
+        $this->assertSame(30001, $node->public_port);
+        $this->assertSame(30001, $node->publicPort());
+        $this->assertTrue($node->hasMappedPort());
+
+        $this->actingAs($admin)
+            ->put(route('admin.nodes.update', $node), [...$payload, 'public_port' => ''])
+            ->assertRedirect();
+
+        $fresh = $node->fresh();
+
+        $this->assertNull($fresh->public_port);
+        $this->assertSame(8443, $fresh->publicPort());
+        $this->assertFalse($fresh->hasMappedPort());
+    }
+
     public function test_admin_can_create_a_websocket_node_with_its_own_path(): void
     {
         $this->actingAs($this->admin())->post(route('admin.nodes.store'), [

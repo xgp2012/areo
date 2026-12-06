@@ -320,6 +320,45 @@ class SubscriptionFormatsTest extends TestCase
     }
 
     /* ------------------------------------------------------------------ */
+    /* NAT：对外端口与监听端口不同 */
+    /* ------------------------------------------------------------------ */
+
+    /**
+     * NAT 后面 `port` 只在内网可达。订阅里必须给**对外**端口，否则客户端
+     * 连的是一个只在内网存在的端口，而且面板看不出原因。
+     */
+    public function test_a_nat_node_publishes_its_public_port_in_every_format(): void
+    {
+        $user = $this->member();
+        $this->node(['name' => 'NAT 节点', 'host' => 'nat.example.com', 'port' => 8443, 'public_port' => 30001]);
+
+        $clash = $this->subscribe($user, 'clash')->assertOk()->getContent();
+
+        $this->assertStringContainsString('    port: 30001', $clash);
+        $this->assertStringNotContainsString('    port: 8443', $clash);
+
+        $config = json_decode($this->subscribe($user, 'singbox')->assertOk()->getContent(), true, 512, JSON_THROW_ON_ERROR);
+
+        $this->assertSame(30001, $config['outbounds'][0]['server_port']);
+
+        $decoded = base64_decode($this->get(route('subscription.show', $user->sub_token))->getContent());
+
+        $this->assertStringContainsString('nat.example.com:30001', $decoded);
+        $this->assertStringNotContainsString('nat.example.com:8443', $decoded);
+    }
+
+    public function test_without_a_public_port_the_listen_port_is_published(): void
+    {
+        $user = $this->member();
+        $this->node(['name' => '普通节点', 'host' => 'plain.example.com', 'port' => 8443]);
+
+        $decoded = base64_decode($this->get(route('subscription.show', $user->sub_token))->getContent());
+
+        $this->assertStringContainsString('plain.example.com:8443', $decoded);
+        $this->assertStringContainsString('    port: 8443', $this->subscribe($user, 'clash')->getContent());
+    }
+
+    /* ------------------------------------------------------------------ */
     /* 按 User-Agent 自动识别格式 */
     /* ------------------------------------------------------------------ */
 

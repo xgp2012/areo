@@ -73,6 +73,8 @@ const blank = () => ({
     country_code: '',
     host: '',
     port: 8388,
+    // NAT 映射时客户端要连的端口；留空表示与 port 相同。
+    public_port: '',
     protocol: 'shadowsocks',
     method: 'aes-256-gcm',
     reality_dest: '',
@@ -144,6 +146,7 @@ const openEdit = (node) => {
         country_code: node.country_code ?? '',
         host: node.host ?? '',
         port: node.port ?? 8388,
+        public_port: node.public_port ?? '',
         protocol: normalizeProtocol(node.protocol),
         method: METHODS.includes(node.method) ? node.method : (node.method || METHODS[0]),
         reality_dest: node.reality_dest ?? '',
@@ -868,6 +871,25 @@ const seenLabel = (node) => {
                             <p v-if="form.errors.port" class="field-error">{{ form.errors.port }}</p>
                         </div>
 
+                        <div class="field">
+                            <label for="node-public-port" class="field-label">对外端口</label>
+                            <input
+                                id="node-public-port"
+                                v-model="form.public_port"
+                                type="number"
+                                min="1"
+                                max="65535"
+                                class="input"
+                                placeholder="留空 = 与端口相同"
+                                :aria-invalid="!!form.errors.public_port"
+                            />
+                            <p v-if="form.errors.public_port" class="field-error">{{ form.errors.public_port }}</p>
+                            <p class="field-hint">
+                                NAT 映射时填外网端口（例如外网 30001 → 内网 8443）。订阅链接与延迟探测都用它；
+                                「端口」始终是节点上 Xray 的监听端口。
+                            </p>
+                        </div>
+
                         <div v-if="isShadowsocks" class="field">
                             <label for="node-method" class="field-label">加密方式</label>
                             <select
@@ -1091,7 +1113,14 @@ const seenLabel = (node) => {
                                                 </span>
                                             </span>
                                             <span class="data ident-host">
-                                                {{ node.host }}:{{ node.port }}
+                                                {{ node.host }}:{{ node.public_port_effective }}
+                                                <span
+                                                    v-if="node.public_port"
+                                                    class="badge badge-signal host-warn"
+                                                    :title="`NAT 映射：客户端连 ${node.public_port}，节点上 Xray 监听 ${node.port}`"
+                                                >
+                                                    NAT {{ node.public_port }}→{{ node.port }}
+                                                </span>
                                                 <span
                                                     v-if="node.host_is_private"
                                                     class="badge badge-warn host-warn"

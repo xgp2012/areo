@@ -278,6 +278,13 @@
         color: var(--color-danger);
     }
 
+    .field-hint {
+        margin-top: 0.35rem;
+        font-size: 0.75rem;
+        line-height: 1.5;
+        color: var(--color-faint);
+    }
+
     /* ---------------- status ---------------- */
     .badge {
         display: inline-flex;

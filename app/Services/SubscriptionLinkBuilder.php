@@ -126,7 +126,7 @@ class SubscriptionLinkBuilder
             'ss://%s@%s:%d#%s',
             $credentials,
             $node->host,
-            $node->port,
+            $node->publicPort(),
             rawurlencode($node->name),
         );
     }
@@ -140,7 +140,7 @@ class SubscriptionLinkBuilder
             'vless://%s@%s:%d?%s#%s',
             (string) $user->uuid,
             $node->host,
-            (int) $node->port,
+            $node->publicPort(),
             http_build_query($params, '', '&', PHP_QUERY_RFC3986),
             rawurlencode((string) $node->name),
         );

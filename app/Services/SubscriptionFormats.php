@@ -17,6 +17,9 @@ use App\Support\NodeProtocol;
  *
  * 节点资格一律走 `SubscriptionLinkBuilder::nodesFor()`：同一条规则写两遍迟早
  * 会漂移，而漂移的表现是「某个客户少了一条线路」，几乎没人会发现。
+ *
+ * 端口一律走 `Node::publicPort()`：NAT 后面外网端口由服务商指定，与 Xray 的
+ * 监听端口不同，写成 `port` 会让客户端连到那个只在内网存在的端口上。
  */
 final class SubscriptionFormats
 {
@@ -118,7 +121,7 @@ final class SubscriptionFormats
         return [
             '    type: ss',
             '    server: '.$this->scalar((string) $node->host),
-            '    port: '.(int) $node->port,
+            '    port: '.$node->publicPort(),
             '    cipher: '.$this->scalar((string) ($node->method ?: self::DEFAULT_METHOD)),
             '    password: '.$this->scalar((string) $user->secret),
             '    udp: true',
@@ -136,7 +139,7 @@ final class SubscriptionFormats
         return [
             '    type: vless',
             '    server: '.$this->scalar((string) $node->host),
-            '    port: '.(int) $node->port,
+            '    port: '.$node->publicPort(),
             '    uuid: '.$this->scalar((string) $user->uuid),
             '    network: tcp',
             '    tls: true',
@@ -162,7 +165,7 @@ final class SubscriptionFormats
         return [
             '    type: vless',
             '    server: '.$this->scalar((string) $node->host),
-            '    port: '.(int) $node->port,
+            '    port: '.$node->publicPort(),
             '    uuid: '.$this->scalar((string) $user->uuid),
             '    network: ws',
             '    udp: false',
@@ -222,7 +225,7 @@ final class SubscriptionFormats
                 'type' => 'vless',
                 'tag' => $tag,
                 'server' => (string) $node->host,
-                'server_port' => (int) $node->port,
+                'server_port' => $node->publicPort(),
                 'uuid' => (string) $user->uuid,
                 'flow' => 'xtls-rprx-vision',
                 'tls' => [
@@ -240,7 +243,7 @@ final class SubscriptionFormats
                 'type' => 'vless',
                 'tag' => $tag,
                 'server' => (string) $node->host,
-                'server_port' => (int) $node->port,
+                'server_port' => $node->publicPort(),
                 'uuid' => (string) $user->uuid,
                 // 没有 tls 块：TLS 由前置的 CDN / 反代终止。
                 'transport' => ['type' => 'ws', 'path' => $this->wsPath($node)],
@@ -249,7 +252,7 @@ final class SubscriptionFormats
                 'type' => 'shadowsocks',
                 'tag' => $tag,
                 'server' => (string) $node->host,
-                'server_port' => (int) $node->port,
+                'server_port' => $node->publicPort(),
                 'method' => (string) ($node->method ?: self::DEFAULT_METHOD),
                 'password' => (string) $user->secret,
             ],
