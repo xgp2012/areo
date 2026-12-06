@@ -1000,8 +1000,10 @@ FLUSH PRIVILEGES;
 
 ```
 app/
-├── Console/Commands/         PackageRelease（panel:package）、LockInstaller、
-│                             UnlockInstaller（panel:lock-installer / panel:unlock-installer）
+├── Console/Commands/         8 个命令：PackageRelease（panel:package）、LockInstaller、
+│                             UnlockInstaller（panel:lock-installer / panel:unlock-installer）、
+│                             CheckRealityDest、CheckNodeLatency、NotifyExpiring、
+│                             AlertOfflineNodes、BackupDatabase
 ├── Http/
 │   ├── Controllers/
 │   │   ├── Auth/            LoginController, RegisterController, PasswordResetController
@@ -1234,7 +1236,7 @@ cd D:\TZZ\sspanel
 D:\TZZ\tools\php84\php.exe artisan test
 ```
 
-覆盖 212 个用例（1041 个断言）：首页渲染、首页统计随数据库变化、套餐订阅数取自真实已付订单、
+覆盖 381 个用例（1882 个断言）：首页渲染、首页统计随数据库变化、套餐订阅数取自真实已付订单、
 注册、登录、登录页实时统计、停用拒登、停用账户当场吊销会话（含 remember-me）、
 登录 / 注册 / 下单 / 订阅轮询限流、
 下单支付、余额不足与透支、免费套餐发货与每账户一次领取上限、续费叠加剩余天数、
@@ -1249,7 +1251,8 @@ D:\TZZ\tools\php84\php.exe artisan test
 字段校验 / `.env` 转义往返 / 中断后续装 / 错误密码不能顶替管理员 / 数据库版本下限与 5.7 判定）。
 
 测试默认跑在 SQLite 内存库上（见 `phpunit.xml`），不依赖 MySQL，因此不会污染开发数据。
-同一套用例也已分别在真实 MySQL 5.7.43 和 8.0.29 上跑通，见下一节。
+**全量 381 个用例目前只在 SQLite 上跑过**；此前那批 50 个用例已在真实 MySQL 5.7.43
+与 8.0.29 上跑通，见下一节。
 
 ---
 
@@ -1314,7 +1317,9 @@ innodb_default_row_format=dynamic
   的支付是模拟的，没有真实网关可退），订单标记为 `refunded`。已经发出的套餐周期与
   配额**不会**被回收——客户可能已经用掉一部分，硬回收等于按全额退款只退一半服务。
   要立即停服请到用户页停用账户。已退款的订单不能再改状态，避免凭空多出一份服务。
-- 流量上报接口已实现，但没有随项目提供节点侧采集脚本（需自行按协议对接）。
+- 流量上报接口已实现，节点侧的采集由安装脚本自带的 `aero-node-agent.sh` 完成（见
+  [开发文档 §10.3](docs/DEVELOPMENT.md)）。自己写 agent 时按下面的协议对接即可，
+  但 spool 与 `report_id` 幂等要自己处理。
 - 上报**有幂等**：带 `report_id` 的重放不会重复计量（回执保留 7 天）。
   单次上报限 1000 条、单账户单次限 1 TB，超限返回 422 且不写库。
 - 工单没有附件、没有站内通知：**客服回复会发邮件给用户**，但用户追问不会通知客服，

@@ -276,7 +276,7 @@ tests/
 ├── TestCase.php                  在 setUp 里写测试用安装锁（见 §11.2）
 ├── Unit/                         Format / EnvFile / NodeConfigBuilder / RealityProbe /
 │                                 NodeLatencyProbe（纯逻辑，不启框架）
-└── Feature/                      36 个类 / 379 个用例，见 §11.1
+└── Feature/                      30 个类（+ Unit 6 个 = 36 个类）/ 381 个用例，见 §11.1
 
 deploy/                           nginx.conf / rewrite.conf 示例
 install.sh                        宝塔上的一次性准备脚本
@@ -300,8 +300,9 @@ config/panel.php                  版本 / 更新 / 节点默认值 / 提醒阈�
 在第二个业务迁移 `2026_02_01_000000_add_node_provisioning_tables` 里，
 `subscriptions` 的两个查询索引在 `2026_12_05_064923_add_subscription_lookup_indexes` 里。
 
-> 18 张里含 Laravel 自带的 `sessions` / `cache` / `cache_locks` / `jobs` /
-> `job_batches` / `failed_jobs` / `password_reset_tokens`，业务表是 11 张。
+> 19 张 = `users` 1 张 + 业务表 11 张 + Laravel 自带的 7 张
+> （`sessions` / `cache` / `cache_locks` / `jobs` / `job_batches` / `failed_jobs` /
+> `password_reset_tokens`）。
 
 ### 5.1 关系图
 
@@ -371,7 +372,8 @@ node_provision_tokens  一次性安装令牌，兑换后写 used_at 并指向新
 `isUsable()` = 未使用 **且** 未过期——只判一半会让上周泄露的命令今天还能装出一台节点。
 
 **`subscriptions`** — 订单与订阅合一的表。`getRouteKeyName()` 返回 `order_no`，
-所以 URL 里出现的是业务单号而不是自增 ID。`status` ∈ `pending|paid|cancelled`。
+所以 URL 里出现的是业务单号而不是自增 ID。`status` ∈ `pending|paid|cancelled|refunded`
+（`refunded` 由后台退款写入，见 §10.12）。
 
 **`traffic_logs`** — 按天、按节点的用量流水。`(user_id, recorded_on)` 有联合索引，
 `recorded_on` 单独也有索引（控制台 30 天曲线要按日期扫）。
@@ -394,8 +396,9 @@ node_provision_tokens  一次性安装令牌，兑换后写 used_at 并指向新
 写走 `Setting::put()` 并 `Cache::forget`。两个方法都 `try/catch` 兜底：
 安装前表可能不存在，不能因此 500。
 
-**`tickets` / `ticket_messages`** — 表已建、模型与关系已定义，但**还没有面向用户的
-工单页面和路由**。后台仪表盘会统计 `open` 数量。这属于"骨架已就位、UI 未做"。
+**`tickets` / `ticket_messages`** — 用户端与后台的工单都已接入（路由、控制器、页面齐全，
+见 §10.11）。**没有**附件、客服分配、未读标记；用户追问不通知客服。后台仪表盘另外统计
+`open` 数量。
 
 ### 5.3 修改表结构的规矩
 
@@ -1082,12 +1085,14 @@ curl -fsSL https://你的面板/nodes/install/<token> | bash
 - 面板把运营填的名称写进脚本的**单引号**里，所以 `singleQuoteSafe()` 直接删掉引号
   而不是转义——`curl … | bash` 里任何引号逃逸都是远程代码执行。
 
-**三个生产向的细节**（都是踩过或差点踩的）：
+**四个生产向的细节**（都是踩过或差点踩的）：
 
 | 细节 | 做法 | 不做会怎样 |
 | --- | --- | --- |
 | 面板必须 HTTPS | 脚本开头按 `PANEL_URL` 前缀判断，非 https 直接 `die`，除非显式 `ALLOW_INSECURE=1` | 安装令牌和上报密钥明文过网 |
 | 内核下载源可换 | 三个源从 `config/panel.php` 的 `node.*` 注入脚本，运行时还能用同名环境变量覆盖 | GitHub 不通的服务器直接装不上 |
+| 默认值不能写在 `:-` 后面再加引号 | 先落进 `XRAY_*_DEFAULT` 变量，再 `"${XRAY_RELEASE_API:-$XRAY_RELEASE_API_DEFAULT}"` | 双引号里那对单引号是**字面字符**，curl 收到带引号的 URL，报 `(3) URL rejected: Port number was not a decimal number`，安装卡在「安装 Xray」 |
+| 官方脚本落盘再跑 | `curl -o 临时文件` → 判非空 → `bash 文件 @ install < /dev/null` | `bash -c "$(curl …)"` 在下载失败时拿到空串，而 `bash -c ""` 返回 **0**：失败被当成成功，回退分支也不走，最后报一个与真实原因无关的错 |
 | 重启失败要回滚 | 重启前备份 `.bak`，`systemctl restart` 后 `sleep 2` 再看 `is-active`，没起来就还原 | 配置通过 `-test` 但绑定失败（端口被占）时节点静默变黑，面板只显示「离线」 |
 
 **agent 不写配置逻辑**：面板下发的是**成品配置**（`NodeConfigBuilder` 生成、有单测），
@@ -1512,7 +1517,8 @@ URL 里另带 `sha1(email)`，改邮箱就让旧链接作废。点开即验证�
 
 ### 10.13 提醒与告警
 
-两条可选的定时任务，都需要 cron（`routes/console.php` 里注册）：
+两条可选的定时任务，都需要 cron（`routes/console.php` 里注册；同一文件里还排了
+`panel:check-latency` 与 `panel:backup`，分别见 §10.16 / §10.17）：
 
 | 命令 | 调度 | 收件人 |
 | --- | --- | --- |
@@ -1638,7 +1644,7 @@ QuotaPeriod::resetIfDue()  traffic_used = 0，重置时刻往后推一个周期
 
 ### 11.1 现状
 
-**379 个用例 / 1876 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；此后新增的用例只跑过 SQLite）。
+**381 个用例 / 1882 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；此后新增的用例只跑过 SQLite）。
 
 ```bash
 php artisan test --compact          # 全量
@@ -1649,7 +1655,7 @@ vendor/bin/phpunit tests/Feature/PanelFlowTest.php
 | 文件 | 用例 | 覆盖 |
 | --- | --- | --- |
 | `Feature/PanelFlowTest.php` | 47 | 业务主线：注册、登录、下单、支付、续费、订阅、后台 CRUD、权限、限流、对外口径、免费套餐领取上限、订单二次发放、停用账户吊销会话、控制台套餐名的过期判定、后台用户列表取最新已付订单 |
-| `Feature/NodeProvisioningTest.php` | 36 | 生成安装命令（按访问域名生成，不用 `APP_URL`）、令牌过期/复用/不可探测、脚本内容与引号逃逸、HTTPS 守卫排在注册之前、内核镜像源可配、注册建节点、上报 IP 与 `NODE_HOST`、账户下发只含可连接账户、按套餐筛账户、revision 稳定性、ETag/304（304 仍算心跳）、心跳、内网地址标记、节点页在线态、一键安装免参数、端口自动避让、上报国家改名、令牌自带国家码不被覆盖、非法国家码 |
+| `Feature/NodeProvisioningTest.php` | 38 | 生成安装命令（按访问域名生成，不用 `APP_URL`）、令牌过期/复用/不可探测、脚本内容与引号逃逸、内核源默认值不得被单引号包住（`:-'` 负向断言）、下载失败不得伪装成成功、HTTPS 守卫排在注册之前、内核镜像源可配、注册建节点、上报 IP 与 `NODE_HOST`、账户下发只含可连接账户、按套餐筛账户、revision 稳定性、ETag/304（304 仍算心跳）、心跳、内网地址标记、节点页在线态、一键安装免参数、端口自动避让、上报国家改名、令牌自带国家码不被覆盖、非法国家码 |
 | `Feature/PanelUpdateTest.php` | 17 | 更新源地址存 settings 且压过 `.env`、后台保存/清空/非法 URL、按保存的地址发请求、新版本判定、同版本不更新、上游 500、`min_php` 太新时拒绝、staging 外归档被拒、sha256 不符、非管理员 403、**版本号来自 `VERSION` 且不含 BOM** |
 | `Feature/SettingsTest.php` | 14 | 站点设置：游客/非管理员拦截、五个键回显、保存落库、超长名称与非法配色被拒且不落半份、图标上传（PNG 生效、`.php` 与 SVG 被挡、删除后回落内置）、站点名与配色进共享 props、配色落进 Blade 外壳的 CSS 变量与 `theme-color`、默认 favicon 是内置机翼标 |
 | `Feature/MailSettingsTest.php` | 16 | SMTP 保存与回显、密码加密入库、留空不改密码、端口/加密方式校验、`apply()` 只在配好时写 config、注册发信（强制验证关/开两种分支）、未验证不能登录、签名链接验证并登录、签名被改判 403、重发不泄露邮箱是否存在、测试邮件发送与未配置报错 |
@@ -1953,6 +1959,8 @@ vendor/bin/pint --format agent
 | 陌生人打开一次 `/install` 就让运维的表单失效 | 每次渲染都重铸令牌 | 已存在非空令牌就原样返回，见 §7.1 |
 | 节点装好但每个账户都报 0 流量 | Xray 配置里 `"stats": {}` 写成 `[]`、`policy.levels` 的 `"0"` 变成数组 | PHP 里用 `(object)` 转换，`Unit/NodeConfigBuilderTest` 断言编码后的文本，见 §10.4 |
 | 节点脚本里 `apt-get` 卡住、后面的命令全没跑 | 脚本本身是从 stdin 喂进来的（`curl … \| bash`），交互式 apt 把剩余脚本吃掉了 | 所有包管理调用都 `< /dev/null`，见 §10.3 |
+| 节点安装卡在「安装 Xray…」，两条 `curl: (3) URL rejected: Port number was not a decimal number between 0 and 65535` | 默认值写成 `${XRAY_RELEASE_API:-'https://…'}`，而**双引号里那对单引号是字面字符**，curl 收到的是 `'https://…'`（带引号），`'https` 被当协议、后半截被当非法端口 | 默认值先落进 `XRAY_*_DEFAULT` 再 `"${VAR:-$DEFAULT}"`；`NodeProvisioningTest` 里有 `:-'` 的负向断言守着 |
+| 下载不到官方安装脚本，却报「无法确定 Xray 版本」 | `bash -c "$(curl …)"`：curl 失败时命令替换是空串，而 `bash -c ""` **返回 0**，于是失败被当成成功、回退分支也不触发 | 落盘 → 判 `[ -s "$script" ]` → `bash "$script" @ install < /dev/null`，见 §10.3 |
 | 安装命令执行后报「令牌无效」，但后台显示还有 55 分钟 | 注册成功返回 **201**，脚本只匹配了 200 | `case "$CODE" in 200\|201)`，见 §10.3 |
 | 节点上报偶发丢一段用量 | `statsquery -reset` 先清零再 POST，POST 失败即永久丢失 | 先落 TSV 缓冲（`spool.tsv`），POST 成功才清空，见 §10.3 |
 | 发布包安装到最后一步报 `Database file at path […/database.sqlite] does not exist` | `AppServiceProvider::boot()` 里的 `RateLimiter::for()` 会解析 cache manager，构造 database 缓存驱动时默认连接还是 sqlite 兜底；安装器随后切到 MySQL，这个驱动仍绑着 sqlite，`Setting::put()` 的 `Cache::forget()` 就打到了不存在的 SQLite 文件 | `configureDatabase()` 把 `cache.stores.database.connection` 钉成 mysql 并 `Cache::forgetDriver('database')`。**源码目录里 `database.sqlite` 存在，这条 delete 会"成功"打在错的库上，所以永远复现不出来**——只有解压发布包实测才暴露 |
@@ -2029,7 +2037,7 @@ vendor/bin/pint --format agent
 | 工单 | 已接入（用户端 + 后台）。客服回复会**发邮件给用户**；用户追问不通知客服。**没有**附件、客服分配、未读标记 |
 | 密码找回 | 已接入（`Password` broker + 自己的中文邮件）；**没有**"当前密码确认"式的自助改密页面，改密码只能走邮件链接或后台改 |
 | 邮件发送 | 同步发送，**没有队列重试**（`jobs` 表空转）。SMTP 挂掉就是这一封没发出去，用户得自己重发 |
-| 节点延迟探测 | **没有**。只有 `nodes.load` 这个人工/外部写入的负载值 |
+| 节点延迟探测 | 已接入：`panel:check-latency` 每 5 分钟测一次「面板→节点」的 TCP 握手耗时，写 `nodes.latency_ms` / `latency_checked_at`（见 §10.16）。**没有** CPU / 连接数采集；`nodes.load` 仍是人工/外部写入的负载值 |
 | 流量自动重置 | 已接入：按 `plans.quota_reset_days` 每 N 天恢复一次配额（0 = 不恢复），懒触发在订阅轮询与控制台，不需要 cron，见 §10.15 |
 | 邀请奖励 | 已接入：被邀请人付款成功后，邀请人按订单金额的 `referral_percent` 返现到余额（0 = 关闭，在后台站点设置里改）。**不回收**：订单退款时不扣回已发的奖励 |
 | 退单 / 退款 | 已接入：退到**余额**（没有真实网关），订单标记 `refunded` 并留 `refunded_at` / `refund_amount`。**不回收**已发出的周期与配额，要停服得手动停用账户 |
@@ -2071,8 +2079,9 @@ vendor/bin/pint --format agent
 | 更新站的历史 | `releases.json` 由每次构建从**线上站点**取回后合并。站点被清空或换域名，历史就从头开始 |
 | 节点国家识别 | 靠节点自己 `curl ipinfo.io/country`（3 秒超时）。内网机或屏蔽了该域名的机器会保持 `XX`，需要手工改 |
 
-未做的事不要写成"已支持"。如果要补，建议顺序：节点延迟探测 → 流量重置调度 →
-工单 UI → 真实支付。
+未做的事不要写成"已支持"。目前真正的空缺，建议补齐顺序：
+**真实支付网关 → 队列消费者 → 节点端限速 / 限设备 → MariaDB 实测**。
+（节点延迟、配额周期、工单 UI、退款与邀请返现都已接入，见上表对应行。）
 
 ---
 
@@ -2096,7 +2105,7 @@ vendor/bin/pint --format agent
 | 节点协议（可选值与提示文案） | `app/Support/NodeProtocol.php`，见 §10.9 |
 | REALITY 伪装目标探测 | `app/Services/RealityProbe.php` + `app/Console/Commands/CheckRealityDest.php` |
 | Clash / sing-box 订阅 | `app/Services/SubscriptionFormats.php` + `SubscriptionController` |
-| 定时任务 | `routes/console.php`（`panel:check-reality`，每小时） |
+| 定时任务 | `routes/console.php`（排期 4 条：提醒 / 告警 / 延迟 / 备份）。`panel:check-reality` **不排期**——它搭在节点心跳上，见 §10.9 |
 | 节点账户列表 | `app/Services/NodeUserDirectory.php` + `Api\NodeUserListController.php` |
 | 套餐划线路 | `Admin\PlanController` + `resources/js/Pages/Admin/Plans/Index.vue` |
 | 一键安装节点 | `NodeProvisioner::quickDefaults()` + `Admin\NodeController::quickProvision()` |
@@ -2120,7 +2129,7 @@ vendor/bin/pint --format agent
 | 套餐配额周期 | `plans.quota_reset_days` + `App\Support\QuotaPeriod`，见 §10.15 |
 | 节点延迟 | `app/Services/NodeLatencyProbe.php` + `panel:check-latency`，见 §10.16 |
 | 数据库备份 | `app/Console/Commands/BackupDatabase.php`，见 §10.17 |
-| 定时调度 | `routes/console.php`（两条可选任务） |
+| 定时调度 | `routes/console.php`（4 条排期任务，见 §12.3） |
 | 版本号与更新源 | `config/panel.php` 的 `version` / `update`，见 §10.6 |
 | Inertia 页面目录 | `config/inertia.php`（`resources/js/Pages` 的大小写，见 §13.3） |
 | 发布流水线 | `.github/workflows/release.yml`，见 §10.7 |
