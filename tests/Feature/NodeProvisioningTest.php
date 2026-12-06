@@ -168,6 +168,42 @@ class NodeProvisioningTest extends TestCase
         $this->assertStringNotContainsString('https://github.com/XTLS/Xray-install', $script);
     }
 
+    /**
+     * 回归：默认值曾经写成 "${XRAY_RELEASE_API:-'https://…'}"，而双引号里的单引号是
+     * 字面字符，curl 收到的是 'https://…'，直接报
+     * "URL rejected: Port number was not a decimal number between 0 and 65535" ——
+     * 节点安装会整段卡在「安装 Xray」这一步。
+     */
+    public function test_the_kernel_urls_are_not_wrapped_in_literal_quotes(): void
+    {
+        $token = $this->issue();
+        $script = $this->get(route('nodes.install', ['token' => $token->token]))->getContent();
+
+        $this->assertStringNotContainsString(":-'", $script);
+        $this->assertStringContainsString(
+            'XRAY_RELEASE_API="${XRAY_RELEASE_API:-$XRAY_RELEASE_API_DEFAULT}"',
+            $script,
+        );
+        $this->assertStringContainsString(
+            "XRAY_RELEASE_API_DEFAULT='https://api.github.com/repos/XTLS/Xray-core/releases/latest'",
+            $script,
+        );
+    }
+
+    /**
+     * 空脚本喂给 bash 会返回 0：下载失败曾被当成安装成功，最后报一个与真实原因
+     * 无关的「无法确定 Xray 版本」。
+     */
+    public function test_a_failed_kernel_download_does_not_look_like_success(): void
+    {
+        $token = $this->issue();
+        $script = $this->get(route('nodes.install', ['token' => $token->token]))->getContent();
+
+        $this->assertStringNotContainsString('bash -c "$(curl', $script);
+        $this->assertStringContainsString('install_xray_official', $script);
+        $this->assertStringContainsString('[ ! -s "$script" ]', $script);
+    }
+
     public function test_a_non_admin_cannot_mint_an_install_command(): void
     {
         $this->actingAs($this->member())

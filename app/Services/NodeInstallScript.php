@@ -72,9 +72,18 @@ NODE_LABEL="$NODE_PROTOCOL"
 
 # Where the kernel comes from. Overridable so a mirror can be used without
 # editing this file, because GitHub is not reachable from every server.
-XRAY_INSTALL_SCRIPT="${XRAY_INSTALL_SCRIPT:-'__XRAY_INSTALL_SCRIPT__'}"
-XRAY_DOWNLOAD_BASE="${XRAY_DOWNLOAD_BASE:-'__XRAY_DOWNLOAD_BASE__'}"
-XRAY_RELEASE_API="${XRAY_RELEASE_API:-'__XRAY_RELEASE_API__'}"
+#
+# 默认值必须先落进一个变量再引用：把默认值直接塞在 `:-` 后面、并用单引号包起来时，
+# 双引号里那对单引号是**字面字符**（不会被当成引号去掉），于是 curl 收到的是
+# 'https://…'（带引号），报 "URL rejected: Port number was not a decimal number
+# between 0 and 65535"，整个节点安装会卡在「安装 Xray」这一步。
+XRAY_INSTALL_SCRIPT_DEFAULT='__XRAY_INSTALL_SCRIPT__'
+XRAY_DOWNLOAD_BASE_DEFAULT='__XRAY_DOWNLOAD_BASE__'
+XRAY_RELEASE_API_DEFAULT='__XRAY_RELEASE_API__'
+
+XRAY_INSTALL_SCRIPT="${XRAY_INSTALL_SCRIPT:-$XRAY_INSTALL_SCRIPT_DEFAULT}"
+XRAY_DOWNLOAD_BASE="${XRAY_DOWNLOAD_BASE:-$XRAY_DOWNLOAD_BASE_DEFAULT}"
+XRAY_RELEASE_API="${XRAY_RELEASE_API:-$XRAY_RELEASE_API_DEFAULT}"
 
 AGENT_PATH=/usr/local/bin/aero-node-agent.sh
 CONF_DIR=/etc/aero-node
@@ -142,6 +151,37 @@ fi
 # --------------------------------------------------------------------------
 # Xray
 # --------------------------------------------------------------------------
+# 官方安装脚本：先落盘，再执行。
+#
+# 两件事不能省：
+#   1. 不能把 "$(curl …)" 直接喂给 bash —— 下载失败时命令替换是空串，而
+#      `bash -c ""` 返回 0，于是"下载失败"被当成"安装成功"，流程一路走到
+#      回退分支，最后报一个和真实原因无关的错（"无法确定 Xray 版本"）。
+#   2. 必须 < /dev/null —— 本脚本自己就是从 stdin 喂进来的（curl … | bash），
+#      安装脚本里的 apt 会抢走剩余的 stdin，后面的命令就全不执行了。
+install_xray_official() {
+    local script rc
+    script=$(mktemp)
+
+    if ! curl -fsSL --max-time 60 -o "$script" "$XRAY_INSTALL_SCRIPT"; then
+        warn "下载官方安装脚本失败：${XRAY_INSTALL_SCRIPT}"
+        rm -f "$script"
+        return 1
+    fi
+
+    if [ ! -s "$script" ]; then
+        warn "官方安装脚本内容为空：${XRAY_INSTALL_SCRIPT}"
+        rm -f "$script"
+        return 1
+    fi
+
+    rc=0
+    bash "$script" @ install < /dev/null || rc=$?
+    rm -f "$script"
+
+    return "$rc"
+}
+
 install_xray_fallback() {
     local arch version tmp
     case "$(uname -m)" in
@@ -155,6 +195,7 @@ install_xray_fallback() {
     if [ -z "$version" ]; then
         version=$(curl -fsSL --max-time 20 "$XRAY_RELEASE_API" \
             | jq -r '.tag_name // empty' 2>/dev/null || true)
+        [ -n "$version" ] || warn "无法从 ${XRAY_RELEASE_API} 取得最新版本号"
     fi
     [ -n "$version" ] || die "无法确定 Xray 版本，请设置 XRAY_VERSION 后重试"
 
@@ -190,7 +231,7 @@ if command -v xray >/dev/null 2>&1; then
     log "已检测到 Xray：$(xray version | head -n1)"
 else
     log "安装 Xray…"
-    if ! bash -c "$(curl -fsSL --max-time 60 "$XRAY_INSTALL_SCRIPT")" @ install; then
+    if ! install_xray_official; then
         warn "官方安装脚本失败，改用直接下载"
         install_xray_fallback
     fi
