@@ -1783,9 +1783,12 @@ php artisan panel:package --output=/tmp/x.zip
 
 这不是为了省体积（虽然确实从 18 MB 降到 9 MB），而是因为**开发依赖会让线上 500**：
 
-`laravel/boost` 的 `BoostServiceProvider` 是自动发现的，它调用 `AgentDetector`，
-后者用没有 `@` 的 `file_exists('/opt/.devin')` 探测系统路径。在 `open_basedir`
-下这句话就是致命错误 —— 而且是在**每一个请求**的启动阶段。
+> **曾经的实例**：`laravel/boost` 的 `BoostServiceProvider` 是自动发现的，它调用
+> `AgentDetector`，后者用没有 `@` 的 `file_exists('/opt/.devin')` 探测系统路径。
+> 在 `open_basedir` 下这句话就是致命错误 —— 而且是在**每一个请求**的启动阶段。
+>
+> 该包已从 `require-dev` 里移除（见 §13.5），但**规则不变**：发布包只装生产依赖，
+> 因为下一个"会自动发现、会在启动时探测系统路径"的开发依赖照样会踩同一个坑。
 
 `PackageRelease::FORBIDDEN_VENDOR_PATHS` 列出这些包，`verifyArchive()`
 打包后会逐个检查，**命中即判定打包失败**（`error()` + `return self::FAILURE`，
@@ -1797,6 +1800,9 @@ vendor/phpunit              vendor/laravel/pint
 vendor/fakerphp             vendor/mockery
 vendor/nunomaduro/collision
 ```
+
+`vendor/laravel/boost` 已经不在依赖里了，但它仍留在禁用清单上：这份清单是**防回归**
+的，不是"当前装了什么的镜像"。
 
 > `nunomaduro/termwind` **不能**排除：它是框架自己的生产依赖。
 > 所以规则精确到 `nunomaduro/collision`，不是整个 `nunomaduro`。
@@ -1985,6 +1991,31 @@ vendor/bin/pint --format agent
 - ❌ 让 `VERSION` 带上 BOM，或用 `Out-File -Encoding utf8` 写它（见 §10.6）
 - ❌ 下载更新包沿用 `check()` 的 8 秒超时（见 §10.6）
 - ❌ 在同一个 job 里上传 Pages artifact 又立刻部署（见 §10.7）
+- ❌ 重新安装 / 升级 Laravel Boost（见 §13.5）
+
+### 13.5 工具链：Boost 已移除
+
+`laravel/boost` 曾经是 `require-dev` 里的依赖，它生成的东西一度是本仓库最大的 AI 误导源：
+
+| 产物 | 问题 |
+| --- | --- |
+| `AGENTS.md` | Boost 的**引导占位文件**，要求任何 agent 在做任何事之前先 `composer require laravel/boost --dev` + `php artisan boost:install`——而 Boost 早就装了。照做等于在任务中途重写 `CLAUDE.md`、重建 `.claude/skills` |
+| `.claude/skills/deploying-to-cloud/` | 本项目部署在宝塔 + GitHub Pages，从没用过 Laravel Cloud |
+| `.claude/skills/infer-conventions/` | 依赖不存在的 `.ai/rules/` 与没接的 `record-rule` MCP 工具 |
+
+**决定：把 Boost 从依赖里去掉**，`AGENTS.md` / `boost.json` / `.mcp.json` 一并删除，
+`CLAUDE.md` 与剩下的 4 个 skill 改为**手工维护**。
+
+现在的状态：
+
+- `composer.json` 的 `require-dev` 没有 `laravel/boost`，`php artisan boost:*` 不存在
+- **没有 Boost MCP 工具**（`search-docs` / `database-query` 等）。要查包版本用
+  `composer show`，查表结构用 `php artisan db:table`，都写在 `CLAUDE.md` 开头的对照表里
+- `PackageRelease::FORBIDDEN_VENDOR_PATHS` **仍然**包含 `vendor/laravel/boost`：
+  那份清单是防回归用的，不是"当前依赖的镜像"
+
+**不要做的事**：不要因为看到某个 skill 提到 `search-docs` 就去装 Boost；不要把
+`.ai/rules/` 目录创建出来（那是 Boost 的可选功能，本仓库不用）。
 
 ---
 
