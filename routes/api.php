@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\Api\NodeAgentController;
 use App\Http\Controllers\Api\NodeRegistrationController;
 use App\Http\Controllers\Api\NodeUserListController;
 use App\Http\Controllers\Api\TrafficReportController;
@@ -20,6 +21,14 @@ Route::post('/nodes/{node}/traffic', TrafficReportController::class)
 Route::get('/nodes/{node}/users', NodeUserListController::class)
     ->middleware('throttle:120,1')
     ->name('api.nodes.users');
+
+/*
+| The agent script itself, for self-update. Same credential as the rest: the node
+| proves who it is with `nodes.password`, and the body carries no secrets.
+*/
+Route::get('/nodes/{node}/agent', NodeAgentController::class)
+    ->middleware('throttle:60,1')
+    ->name('api.nodes.agent');
 
 /*
 | Redeems a single-use install token. Unauthenticated on purpose: the token is

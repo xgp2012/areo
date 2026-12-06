@@ -317,6 +317,65 @@ class NodeProvisioningTest extends TestCase
         $this->assertStringContainsString('面板连通：HTTP', $script);
     }
 
+    /* ------------------------------------------------------------------ */
+    /* agent 自更新 */
+    /* ------------------------------------------------------------------ */
+
+    /**
+     * 以前每改一次 agent 都要重装节点（新建节点行、重填端口、客户端重新导入）。
+     * 现在面板把同一份脚本下发，agent 自己比对哈希替换。
+     */
+    public function test_the_agent_script_is_served_for_self_update(): void
+    {
+        $node = $this->node();
+
+        $response = $this->get(route('api.nodes.agent', $node), ['Authorization' => 'Bearer node-secret'])
+            ->assertOk();
+
+        $body = $response->getContent();
+
+        $this->assertStringStartsWith('#!/usr/bin/env bash', $body);
+        $this->assertStringContainsString('self_update()', $body);
+        $this->assertStringContainsString('bash -n', $body);
+        $this->assertStringContainsString('text/x-shellscript', (string) $response->headers->get('Content-Type'));
+    }
+
+    public function test_the_agent_endpoint_requires_the_node_key(): void
+    {
+        $node = $this->node();
+
+        $this->get(route('api.nodes.agent', $node))->assertUnauthorized();
+        $this->get(route('api.nodes.agent', $node), ['Authorization' => 'Bearer wrong'])->assertUnauthorized();
+
+        $this->get(route('api.nodes.agent', $this->node(['is_active' => false])), ['Authorization' => 'Bearer node-secret'])
+            ->assertForbidden();
+    }
+
+    public function test_the_installer_embeds_the_same_agent_and_its_update_url(): void
+    {
+        $token = $this->issue();
+        $script = $this->get(route('nodes.install', ['token' => $token->token]))->getContent();
+
+        // agent.env 里要写自更新地址，否则节点永远不知道自己该去问谁要新版本。
+        $this->assertStringContainsString("AGENT_URL='", $script);
+        $this->assertStringContainsString('/api/nodes/${NODE_ID}/agent', $script);
+
+        // 安装时写进节点的那份 agent，与自更新下发的那份是同一个来源。
+        $this->assertStringContainsString('self_update()', $script);
+        $this->assertStringNotContainsString('__AGENT_SCRIPT__', $script);
+
+        /*
+         * 逐字节一致（只差 heredoc 补的那个换行）：否则节点装完的脚本与 API
+         * 下发的那份哈希不同，每个节点启动后都会白白自更新一次。
+         */
+        $this->assertStringContainsString(rtrim($this->agentScript(), "\n"), $script);
+    }
+
+    private function agentScript(): string
+    {
+        return (string) file_get_contents(resource_path('node/aero-node-agent.sh'));
+    }
+
     public function test_a_non_admin_cannot_mint_an_install_command(): void
     {
         $this->actingAs($this->member())

@@ -66,7 +66,7 @@ storage/app/install.lock
 | 节点状态 | 后台「状态」列按**可验证的事实**推导：心跳、内核是否在跑、握手是否可达。agent 每轮上报 `systemctl is-active xray`，所以「agent 活着但内核挂了」会显示「内核未运行」，而不是继续显示"健康" |
 | 备份 | `panel:backup` 每天导出一次数据库（`.sql.gz`，只含数据），保留最近 N 份；支持 `--dry-run` 与 `--keep=N` |
 | 节点协议 | 按节点选择：**Shadowsocks**（默认，支持 UDP）、**VLESS + REALITY**（借真实站点证书伪装，抗主动探测与 SNI 封锁，仅 TCP）、**VLESS + WebSocket**（给 CDN / 反代前置用）。订阅链接按协议输出 `ss://` 或 `vless://` |
-| 节点接入 | 后台点「安装新节点」拿到一条命令，粘到一台 Linux 服务器上执行，即自动装好代理内核（Xray）与上报服务、注册上线；后台可看在线状态（见 [开发文档 §10.3](docs/DEVELOPMENT.md)） |
+| 节点接入 | 后台点「安装新节点」拿到一条命令，粘到一台 Linux 服务器上执行，即自动装好代理内核（Xray）与上报服务、注册上线；后台可看在线状态（见 [开发文档 §10.3](docs/DEVELOPMENT.md)）。**agent 会自更新**：面板改进 agent 后，节点半小时内自己换掉，不用重装 |
 | 一键安装 | 点一下直接出命令，**不用填任何字段**：端口自动挑空闲的、加密方式取全局默认、名字自动编号；节点上线后按出口 IP 自动识别国家并改名（如「香港 · 03」）。要精细控制时再展开「高级选项」 |
 | 更新系统 | 后台填更新站地址（存 `settings`，不用改 `.env`），一键检查 → 下载 → 校验 SHA-256 → 备份 → 覆盖 → 迁移。更新站是**独立部署的静态站点**（`updates-site/`），可放在任何机器或 CDN 上 |
 | 线路分配 | 套餐可勾选可用节点，用户订阅只输出其套餐包含的线路；没勾选则回落到全部启用节点 |
@@ -1012,7 +1012,7 @@ app/
 │   │   ├── Admin/           Dashboard, User, Node, Plan, Order, Announcement, Ticket,
 │   │   │                    Setting, Update
 │   │   ├── Api/             TrafficReport（流量上报）, NodeUserList（账户下发）,
-│   │   │                    NodeRegistration（兑换安装令牌）
+│   │   │                    NodeRegistration（兑换安装令牌）, NodeAgent（下发 agent 供自更新）
 │   │   ├── HomeController
 │   │   ├── DashboardController
 │   │   ├── TicketController             用户端工单
@@ -1038,6 +1038,7 @@ app/
 
 resources/
 ├── views/installer.php     安装页（纯 PHP 模板，不依赖 Blade 缓存与 Vite）
+├── node/aero-node-agent.sh 节点侧 agent（安装时写入、也由 API 下发给节点自更新）
 ├── views/mail/             5 套纯 HTML 邮件模板
 └── js/
     ├── Layouts/            SiteLayout（官网）, AppLayout（控制台 + 后台侧栏）
@@ -1250,7 +1251,7 @@ cd D:\TZZ\sspanel
 D:\TZZ\tools\php84\php.exe artisan test
 ```
 
-覆盖 404 个用例（1964 个断言）：首页渲染、首页统计随数据库变化、套餐订阅数取自真实已付订单、
+覆盖 407 个用例（1977 个断言）：首页渲染、首页统计随数据库变化、套餐订阅数取自真实已付订单、
 注册、登录、登录页实时统计、停用拒登、停用账户当场吊销会话（含 remember-me）、
 登录 / 注册 / 下单 / 订阅轮询限流、
 下单支付、余额不足与透支、免费套餐发货与每账户一次领取上限、续费叠加剩余天数、
@@ -1265,7 +1266,7 @@ D:\TZZ\tools\php84\php.exe artisan test
 字段校验 / `.env` 转义往返 / 中断后续装 / 错误密码不能顶替管理员 / 数据库版本下限与 5.7 判定）。
 
 测试默认跑在 SQLite 内存库上（见 `phpunit.xml`），不依赖 MySQL，因此不会污染开发数据。
-**全量 404 个用例目前只在 SQLite 上跑过**；此前那批 50 个用例已在真实 MySQL 5.7.43
+**全量 407 个用例目前只在 SQLite 上跑过**；此前那批 50 个用例已在真实 MySQL 5.7.43
 与 8.0.29 上跑通，见下一节。
 
 ---

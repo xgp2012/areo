@@ -201,7 +201,8 @@ app/
 │   ├── Controllers/
 │   │   ├── Admin/                 后台（需 admin 中间件）：Dashboard / User / Node / Plan /
 │   │   │                          Order / Announcement / Ticket / Setting / Update
-│   │   ├── Api/                   TrafficReport / NodeUserList / NodeRegistration
+│   │   ├── Api/                   TrafficReport / NodeUserList / NodeRegistration /
+│   │   │                          NodeAgent（下发 agent 供自更新）
 │   │   ├── Auth/                  Login / Register / PasswordReset
 │   │   ├── HomeController         首页
 │   │   ├── DashboardController    用户控制台
@@ -261,6 +262,7 @@ resources/
 │       ├── Auth/                 Login / Register / ForgotPassword / ResetPassword
 │       └── Admin/                Dashboard / Users / Nodes / Plans / Orders /
 │                                 Announcements / Tickets / Settings / Updates
+├── node/aero-node-agent.sh       节点侧 agent：安装时写进节点，也由 API 下发做自更新
 └── views/
     ├── app.blade.php             Inertia 外壳（favicon / theme-color / 配色变量）
     ├── installer.php             安装向导（独立，不用 Blade 继承）
@@ -276,7 +278,7 @@ tests/
 ├── TestCase.php                  在 setUp 里写测试用安装锁（见 §11.2）
 ├── Unit/                         Format / EnvFile / NodeConfigBuilder / RealityProbe /
 │                                 NodeLatencyProbe（纯逻辑，不启框架）
-└── Feature/                      30 个类（+ Unit 6 个 = 36 个类）/ 404 个用例，见 §11.1
+└── Feature/                      30 个类（+ Unit 6 个 = 36 个类）/ 407 个用例，见 §11.1
 
 deploy/                           nginx.conf / rewrite.conf 示例
 install.sh                        宝塔上的一次性准备脚本
@@ -497,13 +499,14 @@ $rows = Subscription::query()->where('paid_at', '>=', $today->copy()->setTimezon
 | POST | `/admin/settings/mail` | `admin.settings.mail` | `auth`,`active`,`admin`（保存 SMTP） |
 | POST | `/admin/settings/mail/test` | `admin.settings.mail.test` | `auth`,`active`,`admin`（发测试邮件） |
 
-`routes/api.php` 三条（都不走 session）：
+`routes/api.php` 四条（都不走 session）：
 
 | Method | URI | Name | 限流 |
 | --- | --- | --- | --- |
 | POST | `/api/nodes/register` | `api.nodes.register` | `throttle:10,1` |
 | GET | `/api/nodes/{node}/users` | `api.nodes.users` | `throttle:120,1` |
 | POST | `/api/nodes/{node}/traffic` | `api.nodes.traffic` | `throttle:120,1` |
+| GET | `/api/nodes/{node}/agent` | `api.nodes.agent` | `throttle:60,1`（agent 自更新，见 §10.4） |
 
 `/up` 是 Laravel 健康检查；`/storage/{path}` 是本地磁盘直出。
 
@@ -1218,6 +1221,34 @@ node 挂了套餐      → 只下发"当前套餐包含这条线路"的账户
 "当前套餐"取该用户最新一条 `status=paid` 且未过期的订单（与 `activePlanName()` 同口径），
 没有套餐的账户不会被下发到**已划线路**的节点上——它本来也没有权益。
 
+#### agent 自更新：`GET /api/nodes/{node}/agent`
+
+以前每改一次 agent（修 bug、加检查）都要回面板重新生成安装命令、重装一遍节点：
+那会**新建一个节点行**，还要重填「对外端口」、让所有客户端重新导入。这条链路改成
+面板下发脚本、节点自己换：
+
+```
+面板  GET /api/nodes/{node}/agent     ← 返回 resources/node/aero-node-agent.sh
+节点  每 30 轮（约 30 分钟）拉一次，比对 sha256
+      → 不同 → bash -n 校验 → 备份 .bak → 替换 → exit 0（systemd Restart=always 拉起）
+```
+
+**脚本只有一个来源**：`resources/node/aero-node-agent.sh` 既是安装时写进节点的那份，
+也是这个端点下发的那份。它以前是 PHP nowdoc 里的一段字符串，抽出来之后可以用
+`bash -n` 单独检查，也能在 CI 里验。
+
+三条安全线，改的时候别拆：
+
+1. **只有 HTTP 200 且哈希不同才动手**，其余情况（404、超时、面板挂了）一律当作"下次再说"。
+2. **替换前 `bash -n`**：一个语法错的脚本会让 agent 再也起不来，而它是唯一能救节点的东西。
+3. **先备份 `.bak`**，替换后 `exit 0` 交给 systemd 拉起——不要在函数里 `systemctl restart`
+   自己，那会在旧进程还没退出时把新进程也一起杀掉。
+
+> **heredoc 会补一个换行**：安装模板里 `__AGENT_SCRIPT__` 后面紧跟 `AGENT`，
+> 所以 `render()` 用 `rtrim($script, "\n")` 去掉文件末尾的换行。不去掉的话，
+> 装出来的脚本比 API 下发的那份多一个字节，哈希永远对不上——每个节点启动后都会
+> 白白自更新一次。`NodeProvisioningTest` 里有一条逐字节比对的用例守着。
+
 ### 10.5 套餐划分线路
 
 `plans` 与 `nodes` 是多对多（`node_plan`），后台套餐表单里的「可用线路」勾选框就是它。
@@ -1720,7 +1751,7 @@ QuotaPeriod::resetIfDue()  traffic_used = 0，重置时刻往后推一个周期
 
 ### 11.1 现状
 
-**404 个用例 / 1964 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；此后新增的用例只跑过 SQLite）。
+**407 个用例 / 1977 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；此后新增的用例只跑过 SQLite）。
 
 ```bash
 php artisan test --compact          # 全量
@@ -1731,7 +1762,7 @@ vendor/bin/phpunit tests/Feature/PanelFlowTest.php
 | 文件 | 用例 | 覆盖 |
 | --- | --- | --- |
 | `Feature/PanelFlowTest.php` | 47 | 业务主线：注册、登录、下单、支付、续费、订阅、后台 CRUD、权限、限流、对外口径、免费套餐领取上限、订单二次发放、停用账户吊销会话、控制台套餐名的过期判定、后台用户列表取最新已付订单 |
-| `Feature/NodeProvisioningTest.php` | 50 | 生成安装命令（按访问域名生成，不用 `APP_URL`）、令牌过期/复用/不可探测、脚本内容与引号逃逸、内核源默认值不得被单引号包住（`:-'` 负向断言）、下载失败不得伪装成成功、配置临时文件必须是 `*.json`（Xray 按扩展名判格式）、校验失败要打出 xray 原文、**内核缺失时拒绝注册**、agent 每轮带 `X-Kernel-State`、**重启后校验端口真的在听**、`-test`/重启加 timeout、spool 上限、两个 unit 的崩溃循环上限、`--check` 自检模式、HTTPS 守卫排在注册之前、内核镜像源可配、注册建节点、上报 IP 与 `NODE_HOST`、账户下发只含可连接账户、按套餐筛账户、revision 稳定性、ETag/304（304 仍算心跳与内核状态）、心跳、内核状态落库与非法值忽略、内网地址标记、节点页在线态、一键安装免参数、端口自动避让、上报国家改名、令牌自带国家码不被覆盖、非法国家码 |
+| `Feature/NodeProvisioningTest.php` | 53 | 生成安装命令（按访问域名生成，不用 `APP_URL`）、令牌过期/复用/不可探测、脚本内容与引号逃逸、内核源默认值不得被单引号包住（`:-'` 负向断言）、下载失败不得伪装成成功、配置临时文件必须是 `*.json`（Xray 按扩展名判格式）、校验失败要打出 xray 原文、**内核缺失时拒绝注册**、agent 每轮带 `X-Kernel-State`、**重启后校验端口真的在听**、`-test`/重启加 timeout、spool 上限、两个 unit 的崩溃循环上限、`--check` 自检模式、HTTPS 守卫排在注册之前、内核镜像源可配、注册建节点、上报 IP 与 `NODE_HOST`、账户下发只含可连接账户、按套餐筛账户、revision 稳定性、ETag/304（304 仍算心跳与内核状态）、心跳、内核状态落库与非法值忽略、内网地址标记、节点页在线态、一键安装免参数、端口自动避让、上报国家改名、令牌自带国家码不被覆盖、非法国家码 |
 | `Feature/PanelUpdateTest.php` | 17 | 更新源地址存 settings 且压过 `.env`、后台保存/清空/非法 URL、按保存的地址发请求、新版本判定、同版本不更新、上游 500、`min_php` 太新时拒绝、staging 外归档被拒、sha256 不符、非管理员 403、**版本号来自 `VERSION` 且不含 BOM** |
 | `Feature/SettingsTest.php` | 14 | 站点设置：游客/非管理员拦截、五个键回显、保存落库、超长名称与非法配色被拒且不落半份、图标上传（PNG 生效、`.php` 与 SVG 被挡、删除后回落内置）、站点名与配色进共享 props、配色落进 Blade 外壳的 CSS 变量与 `theme-color`、默认 favicon 是内置机翼标 |
 | `Feature/MailSettingsTest.php` | 16 | SMTP 保存与回显、密码加密入库、留空不改密码、端口/加密方式校验、`apply()` 只在配好时写 config、注册发信（强制验证关/开两种分支）、未验证不能登录、签名链接验证并登录、签名被改判 403、重发不泄露邮箱是否存在、测试邮件发送与未配置报错 |
