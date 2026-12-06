@@ -59,13 +59,20 @@ const METHODS = [
     '2022-blake3-aes-128-gcm',
 ];
 
-const HEALTH = {
-    healthy: { label: '健康', cls: 'badge badge-signal' },
-    busy: { label: '繁忙', cls: 'badge badge-warn' },
-    critical: { label: '拥塞', cls: 'badge badge-danger' },
+/**
+ * 「状态」列：按面板能验证的事实推导（心跳 / 内核 / 握手耗时），
+ * 不再用 `load`——那是人工填的数字，默认 0 会让每个节点都显示"健康"。
+ */
+const STATUS = {
+    ok: { label: '正常', cls: 'badge badge-signal', hint: '心跳正常、内核在跑、握手可达' },
+    slow: { label: '偏慢', cls: 'badge badge-warn', hint: '握手超过 300 ms' },
+    unreachable: { label: '不可达', cls: 'badge badge-danger', hint: '心跳正常但面板连不上它的端口：检查安全组 / 防火墙 / 端口' },
+    unknown: { label: '待测速', cls: 'badge', hint: '还没跑过 panel:check-latency' },
+    no_kernel: { label: '内核未运行', cls: 'badge badge-danger', hint: 'agent 在轮询，但节点上的 Xray 没在跑：看 journalctl -u xray' },
+    offline: { label: '离线', cls: 'badge badge-warn', hint: 'agent 超过 3 分钟没来轮询' },
 };
 
-const healthOf = (health) => HEALTH[health] ?? { label: '未知', cls: 'badge' };
+const statusOf = (status) => STATUS[status] ?? { label: '未知', cls: 'badge', hint: '' };
 
 const blank = () => ({
     name: '',
@@ -1175,7 +1182,9 @@ const seenLabel = (node) => {
                                     </td>
 
                                     <td>
-                                        <span :class="healthOf(node.health).cls">{{ healthOf(node.health).label }}</span>
+                                        <span :class="statusOf(node.status).cls" :title="statusOf(node.status).hint">
+                                            {{ statusOf(node.status).label }}
+                                        </span>
                                         <span v-if="! node.is_active" class="badge off-badge">已停用</span>
                                     </td>
 

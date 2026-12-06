@@ -122,6 +122,58 @@ class NodeLatencyTest extends TestCase
         $this->assertSame(7, $node->fresh()->latency_ms);
     }
 
+    /**
+     * 「状态」列以前读 `load`（人工值，默认 0 → 永远"健康"）。现在只按可验证的
+     * 事实推导：心跳、内核状态、握手耗时。
+     */
+    public function test_the_status_column_reflects_reality_not_the_manual_load(): void
+    {
+        $node = $this->node(['load' => 0]);
+
+        // 心跳停了 → 离线（load 仍是 0，以前会显示"健康"）
+        $node->forceFill(['last_seen_at' => now()->subMinutes(10)])->save();
+        $this->assertSame('offline', $node->fresh()->status());
+
+        // 心跳正常、内核挂了 → 内核未运行
+        $node->forceFill([
+            'last_seen_at' => now(),
+            'kernel_state' => 'stopped',
+            'kernel_checked_at' => now(),
+        ])->save();
+        $this->assertSame('no_kernel', $node->fresh()->status());
+
+        // 内核在跑，但端口连不上 → 不可达
+        $node->forceFill([
+            'kernel_state' => 'running',
+            'latency_ms' => null,
+            'latency_checked_at' => now(),
+        ])->save();
+        $this->assertSame('unreachable', $node->fresh()->status());
+
+        // 还没测过 → 待测速
+        $node->forceFill(['latency_checked_at' => null])->save();
+        $this->assertSame('unknown', $node->fresh()->status());
+
+        // 正常与偏慢
+        $node->forceFill(['latency_ms' => 42])->save();
+        $this->assertSame('ok', $node->fresh()->status());
+
+        $node->forceFill(['latency_ms' => 480])->save();
+        $this->assertSame('slow', $node->fresh()->status());
+    }
+
+    /** 内核报告过期后不再据此告警：误报会让运维直接忽略这个徽标。 */
+    public function test_a_stale_kernel_report_is_not_trusted(): void
+    {
+        $node = $this->node([
+            'last_seen_at' => now(),
+            'kernel_state' => 'stopped',
+            'kernel_checked_at' => now()->subMinutes(10),
+        ]);
+
+        $this->assertTrue($node->kernelRunning());
+    }
+
     /* ------------------------------------------------------------------ */
     /* 辅助 */
     /* ------------------------------------------------------------------ */

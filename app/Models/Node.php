@@ -11,6 +11,19 @@ use RuntimeException;
 
 class Node extends Model
 {
+    /** agent 每分钟轮询一次；三次没来就不再认为它活着。 */
+    public const HEARTBEAT_MINUTES = 3;
+
+    /** 握手超过这个数就算慢，后台按它分档。 */
+    public const SLOW_LATENCY_MS = 300;
+
+    public const KERNEL_RUNNING = 'running';
+
+    public const KERNEL_STOPPED = 'stopped';
+
+    /** agent 只允许报这两个值；别的一律当作"没报"。 */
+    public const KERNEL_STATES = [self::KERNEL_RUNNING, self::KERNEL_STOPPED];
+
     protected $fillable = [
         'name',
         'group',
@@ -39,6 +52,9 @@ class Node extends Model
         'latency_checked_at',
         'is_active',
         'last_seen_at',
+        // agent 每轮上报的内核状态（systemctl is-active xray）。
+        'kernel_state',
+        'kernel_checked_at',
         'offline_notified_at',
         'sort',
     ];
@@ -62,6 +78,7 @@ class Node extends Model
         'latency_checked_at' => 'datetime',
         'sort' => 'integer',
         'last_seen_at' => 'datetime',
+        'kernel_checked_at' => 'datetime',
         // 掉线告警标记：恢复后再掉线才会重新告警。
         'offline_notified_at' => 'datetime',
         // 伪装目标的探测结果，由 `panel:check-reality` 写入。
@@ -245,7 +262,52 @@ class Node extends Model
      */
     public function isOnline(): bool
     {
-        return $this->last_seen_at !== null && $this->last_seen_at->gt(now()->subMinutes(3));
+        return $this->last_seen_at !== null && $this->last_seen_at->gt(now()->subMinutes(self::HEARTBEAT_MINUTES));
+    }
+
+    /**
+     * 内核（Xray）在跑吗。
+     *
+     * 没报过（老 agent）或报告已过期时返回 true：这两种情况下"内核坏了"没有
+     * 依据，而误报会让运维很快忽略这个徽标——比不报更糟。
+     */
+    public function kernelRunning(): bool
+    {
+        if ($this->kernel_state === null || $this->kernel_checked_at === null) {
+            return true;
+        }
+
+        if ($this->kernel_checked_at->lt(now()->subMinutes(self::HEARTBEAT_MINUTES))) {
+            return true;
+        }
+
+        return $this->kernel_state === self::KERNEL_RUNNING;
+    }
+
+    /**
+     * 后台「状态」列的唯一口径。
+     *
+     * 这一列以前读的是 `load`（人工维护的 0–100），默认值 0 于是让每个节点都
+     * 显示「健康」——运营者据此以为一切正常，而 agent 可能正守着一台没有内核
+     * 的机器。现在只按可验证的事实推导：心跳、内核状态、握手耗时。
+     *
+     * @return 'offline'|'no_kernel'|'unreachable'|'unknown'|'slow'|'ok'
+     */
+    public function status(): string
+    {
+        if (! $this->isOnline()) {
+            return 'offline';
+        }
+
+        if (! $this->kernelRunning()) {
+            return 'no_kernel';
+        }
+
+        if ($this->latency_ms === null) {
+            return $this->latency_checked_at === null ? 'unknown' : 'unreachable';
+        }
+
+        return $this->latency_ms >= self::SLOW_LATENCY_MS ? 'slow' : 'ok';
     }
 
     public function scopeOrdered(Builder $query): Builder

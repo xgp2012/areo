@@ -229,6 +229,32 @@ class NodeProvisioningTest extends TestCase
         $this->assertStringContainsString('tail -n 3 >&2', $script);
     }
 
+    /**
+     * 内核缺失时必须在**注册之前**停下：否则会得到一台「在线但没有内核」的
+     * 节点——面板一切正常，客户端一条都连不上。
+     */
+    public function test_the_installer_refuses_to_register_without_a_kernel(): void
+    {
+        $token = $this->issue();
+        $script = $this->get(route('nodes.install', ['token' => $token->token]))->getContent();
+
+        $guard = strpos($script, '! xray version >/dev/null 2>&1');
+        $register = strpos($script, '/api/nodes/register');
+
+        $this->assertNotFalse($guard, '安装脚本缺少内核校验');
+        $this->assertNotFalse($register);
+        $this->assertLessThan($register, $guard, '内核校验必须排在注册之前');
+    }
+
+    public function test_the_agent_sends_the_kernel_state_on_every_poll(): void
+    {
+        $token = $this->issue();
+        $script = $this->get(route('nodes.install', ['token' => $token->token]))->getContent();
+
+        $this->assertStringContainsString('systemctl is-active --quiet xray || kernel=stopped', $script);
+        $this->assertStringContainsString('X-Kernel-State: ${kernel}', $script);
+    }
+
     public function test_a_non_admin_cannot_mint_an_install_command(): void
     {
         $this->actingAs($this->member())
@@ -434,6 +460,56 @@ class NodeProvisioningTest extends TestCase
 
         // A node with nothing new to say is still alive.
         $this->assertTrue($node->fresh()->isOnline());
+    }
+
+    /**
+     * 回归：「在线」只看 agent 有没有轮询，内核崩了照样显示在线。agent 现在
+     * 每轮把 `systemctl is-active xray` 的结果带上来，面板才分得清这两种情况。
+     */
+    public function test_the_agent_reports_whether_the_kernel_is_running(): void
+    {
+        $node = $this->node();
+
+        $this->getJson(route('api.nodes.users', $node), [
+            'Authorization' => 'Bearer node-secret',
+            'X-Kernel-State' => 'stopped',
+        ])->assertOk();
+
+        $fresh = $node->fresh();
+
+        $this->assertSame('stopped', $fresh->kernel_state);
+        $this->assertNotNull($fresh->kernel_checked_at);
+        $this->assertFalse($fresh->kernelRunning());
+        $this->assertSame('no_kernel', $fresh->status());
+    }
+
+    public function test_an_unknown_kernel_state_is_ignored_instead_of_stored(): void
+    {
+        $node = $this->node();
+
+        $this->getJson(route('api.nodes.users', $node), [
+            'Authorization' => 'Bearer node-secret',
+            'X-Kernel-State' => 'maybe',
+        ])->assertOk();
+
+        $this->assertNull($node->fresh()->kernel_state);
+    }
+
+    public function test_a_304_still_carries_the_kernel_state(): void
+    {
+        $node = $this->node();
+        $this->member();
+
+        $etag = $this->getJson(route('api.nodes.users', $node), ['Authorization' => 'Bearer node-secret'])
+            ->headers->get('ETag');
+
+        $this->getJson(route('api.nodes.users', $node), [
+            'Authorization' => 'Bearer node-secret',
+            'If-None-Match' => $etag,
+            'X-Kernel-State' => 'stopped',
+        ])->assertStatus(304);
+
+        $this->assertSame('stopped', $node->fresh()->kernel_state);
     }
 
     public function test_the_etag_changes_when_the_directory_does(): void

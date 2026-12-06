@@ -37,7 +37,24 @@ class NodeUserListController extends Controller
 
         // Stamped before the 304 branch: a node that has nothing new to say is
         // still alive, and that is the whole point of the heartbeat.
-        $node->forceFill(['last_seen_at' => now()])->save();
+        $updates = ['last_seen_at' => now()];
+
+        /*
+         * 内核状态跟着心跳一起落库：agent 每轮都会 `systemctl is-active xray`，
+         * 把它带上来之后「agent 活着但内核挂了」这个组合才看得见——否则节点
+         * 一直显示"在线"，而 443 上什么都没有。
+         *
+         * 老 agent 不带这个头，那就别动已有值：宁可不更新，也不要写一个假的
+         * running 把真实故障盖掉。
+         */
+        $kernel = $this->kernelState($request);
+
+        if ($kernel !== null) {
+            $updates['kernel_state'] = $kernel;
+            $updates['kernel_checked_at'] = now();
+        }
+
+        $node->forceFill($updates)->save();
 
         /*
          * REALITY 伪装目标的探测搭这趟顺风车：节点每分钟都会来一次，所以面板
@@ -64,6 +81,14 @@ class NodeUserListController extends Controller
         }
 
         return response()->json($payload, 200, $headers);
+    }
+
+    /** `X-Kernel-State: running|stopped`；别的一律当作"没报"。 */
+    private function kernelState(Request $request): ?string
+    {
+        $value = strtolower(trim((string) $request->header('X-Kernel-State')));
+
+        return in_array($value, Node::KERNEL_STATES, true) ? $value : null;
     }
 
     /**

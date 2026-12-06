@@ -238,6 +238,14 @@ else
     command -v xray >/dev/null 2>&1 || install_xray_fallback
 fi
 
+# 注册前硬校验内核真的在。没有这一步时，下载/安装"看起来成功"但二进制缺失，
+# 脚本会继续注册，最后得到一台「在线但没有内核」的节点：面板显示一切正常，
+# 客户端一条都连不上，而原因在几小时之后才会被发现。
+if ! command -v xray >/dev/null 2>&1 || ! xray version >/dev/null 2>&1; then
+    die "Xray 没有装上（找不到可用的 /usr/local/bin/xray）。已中止注册：先装好内核再重跑本命令，否则会得到一台「在线但连不上」的节点。"
+fi
+log "内核就绪：$(xray version | head -n1)"
+
 # --------------------------------------------------------------------------
 # Register with the panel
 # --------------------------------------------------------------------------
@@ -338,6 +346,12 @@ ensure_running() {
 apply_config() {
     local revision body code tmp accounts test_output
     local -a headers=(-H "Authorization: Bearer ${REPORT_TOKEN}" -H 'Accept: application/json')
+
+    # 内核状态跟着每次轮询一起上报：面板只有拿到它，才能区分「agent 活着」
+    # 和「Xray 真的在跑」——否则内核崩了，节点照样显示"在线"。
+    local kernel=running
+    systemctl is-active --quiet xray || kernel=stopped
+    headers+=(-H "X-Kernel-State: ${kernel}")
 
     revision=$(cat "$REVISION_FILE" 2>/dev/null || true)
     if [ -n "$revision" ]; then

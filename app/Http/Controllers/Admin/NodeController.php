@@ -48,6 +48,13 @@ class NodeController extends Controller
                 'rate' => $node->rate,
                 'load' => $node->load,
                 'health' => $node->health(),
+                /*
+                 * 「状态」列的唯一口径：按心跳 / 内核状态 / 握手耗时推导，
+                 * 不再读 `load`（那是人工维护的数字，默认 0 会永远显示"健康"）。
+                 */
+                'status' => $node->status(),
+                'kernel_state' => $node->kernel_state,
+                'kernel_checked_at' => $node->kernel_checked_at?->toIso8601String(),
                 'traffic_cap_gb' => $node->traffic_cap_gb,
                 // 已用流量与是否超限：上限到了就不再下发订阅、节点也拿不到账户。
                 'traffic_used_bytes' => $node->traffic_used_bytes,

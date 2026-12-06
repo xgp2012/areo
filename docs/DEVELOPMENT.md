@@ -276,7 +276,7 @@ tests/
 ├── TestCase.php                  在 setUp 里写测试用安装锁（见 §11.2）
 ├── Unit/                         Format / EnvFile / NodeConfigBuilder / RealityProbe /
 │                                 NodeLatencyProbe（纯逻辑，不启框架）
-└── Feature/                      30 个类（+ Unit 6 个 = 36 个类）/ 392 个用例，见 §11.1
+└── Feature/                      30 个类（+ Unit 6 个 = 36 个类）/ 399 个用例，见 §11.1
 
 deploy/                           nginx.conf / rewrite.conf 示例
 install.sh                        宝塔上的一次性准备脚本
@@ -358,6 +358,8 @@ node_provision_tokens  一次性安装令牌，兑换后写 used_at 并指向新
 | `rate` | 倍率（100 = 1.0x） |
 | `port` | **监听**端口：写进 Xray 的 inbound，只在内网可达 |
 | `public_port` | **对外**端口（NAT 映射）。留空 = 与 `port` 相同；订阅链接与延迟探测一律走 `Node::publicPort()`，见 §10.9 |
+| `kernel_state` | agent 每轮上报的内核状态（`running` / `stopped`）。`kernelRunning()` 只在报告新鲜（3 分钟内）时相信它 |
+| `kernel_checked_at` | 上一次收到内核状态的时间；过期就不据此告警 |
 | `last_seen_at` | agent 每次拉账户列表时由面板写入；`isOnline()` = 3 分钟内有心跳 |
 | `protocol` | `shadowsocks`（默认）/ `vless-reality` / `vless-ws`，决定生成哪个 inbound，见 §10.9 |
 | `reality_*` | REALITY 的私钥 / 公钥 / short id / 伪装目标 / SNI 列表，由面板在创建时生成，见 §10.9 |
@@ -1168,8 +1170,18 @@ agent 每分钟轮询一次，鉴权用节点自己的 `password`（bearer）。
 | `accounts` | 只统计 `canConnect()` 的账户：停用、过期、流量用尽的一律不下发 |
 | `xray_config` | `stats` + `policy.levels.0.statsUser*` 是**按用户计量**的前提，缺了就只有总量 |
 | 心跳 | 每次轮询都写 `nodes.last_seen_at`，后台的「在线」读它（3 分钟窗口） |
+| **内核状态** | agent 每次轮询带 `X-Kernel-State: running\|stopped`（来自 `systemctl is-active xray`），面板写 `nodes.kernel_state` / `kernel_checked_at`。别的一律当"没报" |
 | 节点停用 | 403，agent 保留旧配置继续跑，但面板不再给它账户 |
 | **ETag / 304** | 响应的 `ETag` 就是 `"revision"`；agent 回传 `If-None-Match`，没变化时拿 304 + 空 body。**304 分支里也写心跳**——没事可做的节点仍然是活的 |
+
+> **为什么要有内核状态**：「在线」只说明 agent 还在轮询。内核崩了、配置没写下去、
+> 443 被 nginx 占着时，节点依然显示"在线"，而客户端一条都连不上——真实踩过：
+> agent 每分钟都来，`config.json` 却从未生成过。现在这个组合在后台是
+> 「内核未运行」，一眼可见。
+>
+> 老 agent 不带这个头时不覆盖已有值，宁可少一个信号，也不要写一个假的 `running`
+> 把真实故障盖掉；报告超过 3 分钟也当作"没有依据"，`kernelRunning()` 返回 true。
+> 误报比不报更糟——运维会很快学会忽略这个徽标。
 
 > 304 省的是带宽和 agent 的 CPU，**不是**面板的查询：面板仍会构建一次配置才能算出
 > revision。用户量上到几万时，正确做法是把 `NodeUserDirectory::payload()` 的结果按
@@ -1687,7 +1699,7 @@ QuotaPeriod::resetIfDue()  traffic_used = 0，重置时刻往后推一个周期
 
 ### 11.1 现状
 
-**392 个用例 / 1929 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；此后新增的用例只跑过 SQLite）。
+**399 个用例 / 1950 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；此后新增的用例只跑过 SQLite）。
 
 ```bash
 php artisan test --compact          # 全量
@@ -1698,7 +1710,7 @@ vendor/bin/phpunit tests/Feature/PanelFlowTest.php
 | 文件 | 用例 | 覆盖 |
 | --- | --- | --- |
 | `Feature/PanelFlowTest.php` | 47 | 业务主线：注册、登录、下单、支付、续费、订阅、后台 CRUD、权限、限流、对外口径、免费套餐领取上限、订单二次发放、停用账户吊销会话、控制台套餐名的过期判定、后台用户列表取最新已付订单 |
-| `Feature/NodeProvisioningTest.php` | 40 | 生成安装命令（按访问域名生成，不用 `APP_URL`）、令牌过期/复用/不可探测、脚本内容与引号逃逸、内核源默认值不得被单引号包住（`:-'` 负向断言）、下载失败不得伪装成成功、配置临时文件必须是 `*.json`（Xray 按扩展名判格式）、校验失败要打出 xray 原文、HTTPS 守卫排在注册之前、内核镜像源可配、注册建节点、上报 IP 与 `NODE_HOST`、账户下发只含可连接账户、按套餐筛账户、revision 稳定性、ETag/304（304 仍算心跳）、心跳、内网地址标记、节点页在线态、一键安装免参数、端口自动避让、上报国家改名、令牌自带国家码不被覆盖、非法国家码 |
+| `Feature/NodeProvisioningTest.php` | 45 | 生成安装命令（按访问域名生成，不用 `APP_URL`）、令牌过期/复用/不可探测、脚本内容与引号逃逸、内核源默认值不得被单引号包住（`:-'` 负向断言）、下载失败不得伪装成成功、配置临时文件必须是 `*.json`（Xray 按扩展名判格式）、校验失败要打出 xray 原文、**内核缺失时拒绝注册**、agent 每轮带 `X-Kernel-State`、HTTPS 守卫排在注册之前、内核镜像源可配、注册建节点、上报 IP 与 `NODE_HOST`、账户下发只含可连接账户、按套餐筛账户、revision 稳定性、ETag/304（304 仍算心跳与内核状态）、心跳、内核状态落库与非法值忽略、内网地址标记、节点页在线态、一键安装免参数、端口自动避让、上报国家改名、令牌自带国家码不被覆盖、非法国家码 |
 | `Feature/PanelUpdateTest.php` | 17 | 更新源地址存 settings 且压过 `.env`、后台保存/清空/非法 URL、按保存的地址发请求、新版本判定、同版本不更新、上游 500、`min_php` 太新时拒绝、staging 外归档被拒、sha256 不符、非管理员 403、**版本号来自 `VERSION` 且不含 BOM** |
 | `Feature/SettingsTest.php` | 14 | 站点设置：游客/非管理员拦截、五个键回显、保存落库、超长名称与非法配色被拒且不落半份、图标上传（PNG 生效、`.php` 与 SVG 被挡、删除后回落内置）、站点名与配色进共享 props、配色落进 Blade 外壳的 CSS 变量与 `theme-color`、默认 favicon 是内置机翼标 |
 | `Feature/MailSettingsTest.php` | 16 | SMTP 保存与回显、密码加密入库、留空不改密码、端口/加密方式校验、`apply()` 只在配好时写 config、注册发信（强制验证关/开两种分支）、未验证不能登录、签名链接验证并登录、签名被改判 403、重发不泄露邮箱是否存在、测试邮件发送与未配置报错 |
@@ -1709,7 +1721,7 @@ vendor/bin/phpunit tests/Feature/PanelFlowTest.php
 | `Feature/RefundAndReferralTest.php` | 11 | 退款进余额并留痕、不能重复退、未支付不能退、退款后不能改回 paid、非管理员 403、退款后不再是当前套餐；邀请返现按比例进余额、同一订单只发一次、比例为 0 不发、自己推荐自己不返、无推荐人不返 |
 | `Feature/NodeTrafficCapTest.php` | 7 | 上报累加节点计数器、重放不累加、超限节点不进订阅、超限节点拿到空账户表、未超限仍正常下发、`cap = 0` 不限量、后台展示已用与百分比 |
 | `Feature/QuotaPeriodTest.php` | 9 | 下单按套餐写入重置时刻、无周期则清空、续费时重置点跟着叠加上去、到点清零、未到点不动、过期账户不重置、跨多个周期推到未来、重置清空提醒标记、订阅轮询触发重置 |
-| `Feature/NodeLatencyTest.php` | 7 | 可达写延迟、连不上仍标记"测过"、停用节点跳过、`--node` 只测一个、`--dry-run` 不写库、后台暴露延迟 |
+| `Feature/NodeLatencyTest.php` | 9 | 可达写延迟、连不上仍标记"测过"、停用节点跳过、`--node` 只测一个、`--dry-run` 不写库、后台暴露延迟、探测打的是 NAT 的对外端口、状态列按心跳/内核/握手推导（不再读 `load`）、内核报告过期不被采信 |
 | `Feature/BackupTest.php` | 6 | 生成备份文件、dump 含 users 与种子数据、跳过 cache/sessions、`--keep=2` 只留两份、`--dry-run` 不写文件、gzip 压缩 |
 | `Feature/TicketMailTest.php` | 5 | 客服回复发信给工单所有者、正文转义且保留换行、未配 SMTP 不发、用户回复不发、邮件炸了也不丢回复 |
 | `Unit/NodeLatencyProbeTest.php` | 4 | 成功返回连接器值、失败返回 null、空主机不连接、端口越界不连接 |
@@ -2007,6 +2019,7 @@ vendor/bin/pint --format agent
 | Clash Verge 导入订阅报 `invalid type: string "dmxIc3M6Ly8…", expected a YAML mapping` | 客户端导入远程订阅时**不带** `?target=clash`，面板按默认给了 Base64 的 URI 列表，客户端却按 YAML 解析 | 订阅接口按 User-Agent 协商格式（clash/mihomo/stash → YAML，sing-box/SFA… → JSON），并加 `Vary: User-Agent`，见 §10.1 |
 | 节点「在线」但 443 没监听、延迟永远测不了、客户端全超时；`journalctl -u aero-node` 每 64 秒一句「新配置未通过校验」 | agent 把新配置写成 `config.json.new`，而 **Xray 按扩展名判格式**，`.new` 认不出来 → `-test` 必然失败 → `config.json` 永远不出现 → Xray 从未启动 | 临时文件用 `${XRAY_CONFIG%.json}.new.json`；校验失败时把 xray 的 stderr 末 3 行打进日志，见 §10.4 |
 | NAT 后面的节点：客户端全部超时、面板延迟测不了、订阅里的端口连不上 | `port` 同时被当成"监听端口"和"客户端要连的端口"，而 NAT 的外网端口由服务商指定（外网 30001 → 内网 8443） | 新增 `nodes.public_port`，订阅与延迟探测走 `Node::publicPort()`，inbound 仍用 `port`，见 §10.1 |
+| 后台显示节点「健康」「在线」，客户端却全部超时、延迟永远测不了 | 「状态」列读的是人工 `load`（默认 0 → 永远"健康"），「在线」只说明 agent 还在轮询；内核崩了、配置没写下去时两者都正常 | 状态列改按心跳 / 内核 / 握手推导（`Node::status()`），agent 每轮上报 `X-Kernel-State`，见 §10.4 |
 | 安装命令执行后报「令牌无效」，但后台显示还有 55 分钟 | 注册成功返回 **201**，脚本只匹配了 200 | `case "$CODE" in 200\|201)`，见 §10.3 |
 | 节点上报偶发丢一段用量 | `statsquery -reset` 先清零再 POST，POST 失败即永久丢失 | 先落 TSV 缓冲（`spool.tsv`），POST 成功才清空，见 §10.3 |
 | 发布包安装到最后一步报 `Database file at path […/database.sqlite] does not exist` | `AppServiceProvider::boot()` 里的 `RateLimiter::for()` 会解析 cache manager，构造 database 缓存驱动时默认连接还是 sqlite 兜底；安装器随后切到 MySQL，这个驱动仍绑着 sqlite，`Setting::put()` 的 `Cache::forget()` 就打到了不存在的 SQLite 文件 | `configureDatabase()` 把 `cache.stores.database.connection` 钉成 mysql 并 `Cache::forgetDriver('database')`。**源码目录里 `database.sqlite` 存在，这条 delete 会"成功"打在错的库上，所以永远复现不出来**——只有解压发布包实测才暴露 |
