@@ -256,6 +256,84 @@ class NodeProvisioningTest extends TestCase
     }
 
     /* ------------------------------------------------------------------ */
+    /* 增量增删用户（默认关）与按 IP 整形 */
+    /* ------------------------------------------------------------------ */
+
+    /**
+     * `HandlerService` 是运行时增删用户的前提。默认**不出现**：开关关着时 agent
+     * 走整份配置 + 重启，多开一个能改运行时状态的接口只是多一个面。
+     */
+    public function test_the_handler_service_is_only_exposed_when_incremental_updates_are_on(): void
+    {
+        $node = $this->node();
+        $headers = ['Authorization' => 'Bearer node-secret'];
+
+        config(['panel.node.incremental_users' => false]);
+        $off = $this->getJson(route('api.nodes.users', $node), $headers)->json('xray_config.api.services');
+        $this->assertSame(['StatsService'], $off);
+
+        config(['panel.node.incremental_users' => true]);
+        $on = $this->getJson(route('api.nodes.users', $node), $headers)->json('xray_config.api.services');
+        $this->assertSame(['HandlerService', 'StatsService'], $on);
+    }
+
+    public function test_the_payload_carries_the_incremental_flag_and_the_ip_limits(): void
+    {
+        $node = $this->node();
+
+        config([
+            'panel.node.incremental_users' => true,
+            'panel.node.limit_connections' => 20,
+            'panel.node.limit_mbps' => 5,
+        ]);
+
+        $payload = $this->getJson(route('api.nodes.users', $node), ['Authorization' => 'Bearer node-secret'])->json();
+
+        $this->assertTrue($payload['incremental']);
+        $this->assertSame(['connections' => 20, 'mbps' => 5], $payload['limits']);
+    }
+
+    /** 只改上限也必须换 revision，否则节点永远拿 304、规则永远不会更新。 */
+    public function test_changing_only_the_limits_changes_the_revision(): void
+    {
+        $node = $this->node();
+        $headers = ['Authorization' => 'Bearer node-secret'];
+
+        config(['panel.node.limit_connections' => 0]);
+        $before = $this->getJson(route('api.nodes.users', $node), $headers)->json('revision');
+
+        config(['panel.node.limit_connections' => 30]);
+        $after = $this->getJson(route('api.nodes.users', $node), $headers)->json('revision');
+
+        $this->assertNotSame($before, $after);
+    }
+
+    public function test_the_agent_has_a_gated_incremental_user_path(): void
+    {
+        $token = $this->issue();
+        $script = $this->get(route('nodes.install', ['token' => $token->token]))->getContent();
+
+        $this->assertStringContainsString('apply_users_incrementally', $script);
+        $this->assertStringContainsString('users_only_changed', $script);
+        $this->assertStringContainsString('[ "$incremental" = "true" ]', $script);
+        // 增量失败必须回退，否则会静默丢用户。
+        $this->assertStringContainsString('回退到整份配置 + 重启', $script);
+    }
+
+    public function test_the_agent_shapes_traffic_per_source_ip_in_its_own_table(): void
+    {
+        $token = $this->issue();
+        $script = $this->get(route('nodes.install', ['token' => $token->token]))->getContent();
+
+        $this->assertStringContainsString('LIMITS_TABLE=aero_limits', $script);
+        $this->assertStringContainsString('ct count over', $script);
+        $this->assertStringContainsString('limit rate over', $script);
+        // 只作用于节点端口；失败要回退成不限制，绝不能把节点弄成不可用。
+        $this->assertStringContainsString('tcp dport ${port}', $script);
+        $this->assertStringContainsString('已回退为不限制', $script);
+    }
+
+    /* ------------------------------------------------------------------ */
     /* 稳定性：进程活着 ≠ 端口在听 */
     /* ------------------------------------------------------------------ */
 

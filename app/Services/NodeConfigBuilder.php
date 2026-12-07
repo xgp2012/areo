@@ -35,16 +35,20 @@ final class NodeConfigBuilder
 
     /**
      * @param  list<array{uuid:string,secret:string,email:string}>  $users
+     * @param  bool  $incrementalUsers  打开时把 `HandlerService` 也暴露给 agent，
+     *                                  它才能用 `xray api adu/rmu` 增量增删用户。
+     *                                  由调用方从 config 读出来传进来：这个类保持
+     *                                  无框架依赖，纯逻辑单测才能直接 new。
      * @return array<string, mixed>
      */
-    public function build(Node $node, array $users): array
+    public function build(Node $node, array $users, bool $incrementalUsers = false): array
     {
         return [
             'log' => ['loglevel' => 'warning'],
             // `(object)` so the key encodes as `{}` — an empty PHP array would
             // become `[]` and Xray rejects that.
             'stats' => (object) [],
-            'api' => ['tag' => 'api', 'services' => ['StatsService']],
+            'api' => ['tag' => 'api', 'services' => $this->apiServices($incrementalUsers)],
             'policy' => [
                 // `(object)` keeps "0" as an object key; a PHP int key would
                 // encode as a list and Xray would see no policy level at all.
@@ -65,6 +69,22 @@ final class NodeConfigBuilder
                 ['protocol' => 'freedom', 'tag' => 'direct'],
             ],
         ];
+    }
+
+    /**
+     * API 服务列表。
+     *
+     * `HandlerService` 是「运行时增删用户」（`xray api adu/rmu`）的前提。
+     * 默认**不出现**：那个开关关着时 agent 走整份配置 + 重启，多开一个能改
+     * 运行时状态的接口只是多一个面。
+     *
+     * @return list<string>
+     */
+    private function apiServices(bool $incrementalUsers): array
+    {
+        return $incrementalUsers
+            ? ['HandlerService', 'StatsService']
+            : ['StatsService'];
     }
 
     /** @return array<string, mixed> */

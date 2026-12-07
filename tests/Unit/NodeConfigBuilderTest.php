@@ -56,6 +56,21 @@ class NodeConfigBuilderTest extends TestCase
         $this->assertStringContainsString('"StatsService"', $json);
     }
 
+    /**
+     * `HandlerService` 只在调用方明确要求时才出现：它是运行时增删用户的前提，
+     * 但多开一个能改运行时状态的接口就是多一个面，默认不给。
+     */
+    public function test_the_handler_service_is_exposed_only_when_asked_for(): void
+    {
+        $users = [['uuid' => 'uuid-one', 'secret' => 'secret-one', 'email' => 'one@example.com']];
+
+        $off = (new NodeConfigBuilder)->build($this->node(), $users);
+        $this->assertSame(['StatsService'], $off['api']['services']);
+
+        $on = (new NodeConfigBuilder)->build($this->node(), $users, true);
+        $this->assertSame(['HandlerService', 'StatsService'], $on['api']['services']);
+    }
+
     public function test_the_stats_api_listens_on_loopback_only(): void
     {
         $config = (new NodeConfigBuilder)->build($this->node(), []);

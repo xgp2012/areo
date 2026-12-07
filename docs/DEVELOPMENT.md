@@ -278,7 +278,7 @@ tests/
 ├── TestCase.php                  在 setUp 里写测试用安装锁（见 §11.2）
 ├── Unit/                         Format / EnvFile / NodeConfigBuilder / RealityProbe /
 │                                 NodeLatencyProbe（纯逻辑，不启框架）
-└── Feature/                      30 个类（+ Unit 6 个 = 36 个类）/ 407 个用例，见 §11.1
+└── Feature/                      30 个类（+ Unit 6 个 = 36 个类）/ 413 个用例，见 §11.1
 
 deploy/                           nginx.conf / rewrite.conf 示例
 install.sh                        宝塔上的一次性准备脚本
@@ -1190,7 +1190,9 @@ agent 每分钟轮询一次，鉴权用节点自己的 `password`（bearer）。
 
 | 要点 | 说明 |
 | --- | --- |
-| `revision` | 覆盖**整个配置**的哈希，所以改端口/改加密方式也会触发节点重载 |
+| `revision` | 覆盖**整个配置 + 整形上限**的哈希，所以改端口/加密方式/上限都会触发节点重载 |
+| `incremental` | 面板开关 `panel.node.incremental_users`，默认 false；agent 据此决定要不要走 `adu/rmu` |
+| `limits` | `{connections, mbps}`，0 = 不限；见下面的「按源 IP 整形」 |
 | `accounts` | 只统计 `canConnect()` 的账户：停用、过期、流量用尽的一律不下发 |
 | `xray_config` | `stats` + `policy.levels.0.statsUser*` 是**按用户计量**的前提，缺了就只有总量 |
 | 心跳 | 每次轮询都写 `nodes.last_seen_at`，后台的「在线」读它（3 分钟窗口） |
@@ -1220,6 +1222,40 @@ node 挂了套餐      → 只下发"当前套餐包含这条线路"的账户
 
 "当前套餐"取该用户最新一条 `status=paid` 且未过期的订单（与 `activePlanName()` 同口径），
 没有套餐的账户不会被下发到**已划线路**的节点上——它本来也没有权益。
+
+#### 增量增删用户（默认关闭）与按源 IP 整形
+
+两个都靠同一次下发里的字段驱动，都不需要重装节点。
+
+**增量增删用户**（`panel.node.incremental_users`，默认 **false**）：
+
+```
+agent 拿到 200 → 除 clients 外的配置完全一致？
+                 ├─ 是 → xray api rmu/adu 逐个增删 → 写配置（不重启）
+                 └─ 否 → 整份配置 + 重启（老路）
+```
+
+- 只有**账户集合**变了才走增量；改端口/协议/密钥/上限一律整份重启。
+- 任何一次 `adu/rmu` 返回非零就**回退**到整份配置 + 重启，所以最坏情况等于没开。
+- 打开时 `NodeConfigBuilder` 会把 `HandlerService` 加进 `api.services`（默认不加：
+  多开一个能改运行时状态的接口就是多一个面）。
+- **为什么默认关**：`xray api adu/rmu` 的参数形状没法在面板侧验证，猜错的表现是
+  "用户没被加上"——比重启 1 秒糟糕得多。开启前请在一台节点上验一次，看
+  `journalctl -u aero-node` 出现的是「增量应用用户变更」而不是「已应用新配置」。
+
+**按源 IP 的连接数与带宽上限**（`panel.node.limit_connections` / `limit_mbps`）：
+
+```
+tcp dport <节点端口> meter cm_conn { ip saddr ct count over N } drop
+tcp dport <节点端口> meter cm_rate { ip saddr limit rate over M mbytes/second } drop
+```
+
+- 规则写在独立的 `inet aero_limits` 表里，**只作用于节点监听端口**，不碰 SSH；
+  两个值都为 0 时整表删除。
+- 任何一步失败都回退成"不限制"并记日志，代理服务不受影响。
+- 这是**节点级、按 IP** 的近似，不是按账号：同一个用户在 3 台设备上就有 3 份额度。
+  真正的按账号整形要在内核里做令牌桶，见 §14 的「已知边界」。
+- 上限变了也要换 `revision`（它进了哈希），否则节点永远拿 304、规则永远不更新。
 
 #### agent 自更新：`GET /api/nodes/{node}/agent`
 
@@ -1751,7 +1787,7 @@ QuotaPeriod::resetIfDue()  traffic_used = 0，重置时刻往后推一个周期
 
 ### 11.1 现状
 
-**407 个用例 / 1977 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；此后新增的用例只跑过 SQLite）。
+**413 个用例 / 1993 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；此后新增的用例只跑过 SQLite）。
 
 ```bash
 php artisan test --compact          # 全量
@@ -1762,7 +1798,7 @@ vendor/bin/phpunit tests/Feature/PanelFlowTest.php
 | 文件 | 用例 | 覆盖 |
 | --- | --- | --- |
 | `Feature/PanelFlowTest.php` | 47 | 业务主线：注册、登录、下单、支付、续费、订阅、后台 CRUD、权限、限流、对外口径、免费套餐领取上限、订单二次发放、停用账户吊销会话、控制台套餐名的过期判定、后台用户列表取最新已付订单 |
-| `Feature/NodeProvisioningTest.php` | 53 | 生成安装命令（按访问域名生成，不用 `APP_URL`）、令牌过期/复用/不可探测、脚本内容与引号逃逸、内核源默认值不得被单引号包住（`:-'` 负向断言）、下载失败不得伪装成成功、配置临时文件必须是 `*.json`（Xray 按扩展名判格式）、校验失败要打出 xray 原文、**内核缺失时拒绝注册**、agent 每轮带 `X-Kernel-State`、**重启后校验端口真的在听**、`-test`/重启加 timeout、spool 上限、两个 unit 的崩溃循环上限、`--check` 自检模式、HTTPS 守卫排在注册之前、内核镜像源可配、注册建节点、上报 IP 与 `NODE_HOST`、账户下发只含可连接账户、按套餐筛账户、revision 稳定性、ETag/304（304 仍算心跳与内核状态）、心跳、内核状态落库与非法值忽略、内网地址标记、节点页在线态、一键安装免参数、端口自动避让、上报国家改名、令牌自带国家码不被覆盖、非法国家码 |
+| `Feature/NodeProvisioningTest.php` | 58 | 生成安装命令（按访问域名生成，不用 `APP_URL`）、令牌过期/复用/不可探测、脚本内容与引号逃逸、内核源默认值不得被单引号包住（`:-'` 负向断言）、下载失败不得伪装成成功、配置临时文件必须是 `*.json`（Xray 按扩展名判格式）、校验失败要打出 xray 原文、**内核缺失时拒绝注册**、agent 每轮带 `X-Kernel-State`、**重启后校验端口真的在听**、`-test`/重启加 timeout、spool 上限、两个 unit 的崩溃循环上限、`--check` 自检模式、`HandlerService` 只在开关打开时出现、payload 带 `incremental` 与 `limits`、只改上限也换 revision、增量路径受开关门控且失败回退、整形规则写在独立表且只打节点端口、HTTPS 守卫排在注册之前、内核镜像源可配、注册建节点、上报 IP 与 `NODE_HOST`、账户下发只含可连接账户、按套餐筛账户、revision 稳定性、ETag/304（304 仍算心跳与内核状态）、心跳、内核状态落库与非法值忽略、内网地址标记、节点页在线态、一键安装免参数、端口自动避让、上报国家改名、令牌自带国家码不被覆盖、非法国家码 |
 | `Feature/PanelUpdateTest.php` | 17 | 更新源地址存 settings 且压过 `.env`、后台保存/清空/非法 URL、按保存的地址发请求、新版本判定、同版本不更新、上游 500、`min_php` 太新时拒绝、staging 外归档被拒、sha256 不符、非管理员 403、**版本号来自 `VERSION` 且不含 BOM** |
 | `Feature/SettingsTest.php` | 14 | 站点设置：游客/非管理员拦截、五个键回显、保存落库、超长名称与非法配色被拒且不落半份、图标上传（PNG 生效、`.php` 与 SVG 被挡、删除后回落内置）、站点名与配色进共享 props、配色落进 Blade 外壳的 CSS 变量与 `theme-color`、默认 favicon 是内置机翼标 |
 | `Feature/MailSettingsTest.php` | 16 | SMTP 保存与回显、密码加密入库、留空不改密码、端口/加密方式校验、`apply()` 只在配好时写 config、注册发信（强制验证关/开两种分支）、未验证不能登录、签名链接验证并登录、签名被改判 403、重发不泄露邮箱是否存在、测试邮件发送与未配置报错 |
@@ -1785,7 +1821,7 @@ vendor/bin/phpunit tests/Feature/PanelFlowTest.php
 | `Feature/PlanNodeAssignmentTest.php` | 7 | 订阅只输出套餐线路、空勾选回落全部、无套餐账户、只挂停用节点、后台勾选与清空、非法 node_id、套餐页可选项 |
 | `Feature/ReportingTest.php` | 7 | 30 天曲线按天求和、曲线与合计一致、展示时区分桶、`recorded_on` 时区、空账户、收入曲线按本地日分桶、**图表不得逐行取流量**（只允许聚合查询） |
 | `Feature/InstallerResumeTest.php` | 5 | 断点续装的三种分支 |
-| `Unit/NodeConfigBuilderTest.php` | 7 | 每个账户一个 client、`stats`/`policy` 编码成对象而非数组、API 只听 127.0.0.1、空账户仍生成合法配置；REALITY 的 `realitySettings`（`serverNames`/`shortIds` 必须是数组）、WebSocket 的 `wsSettings.path`、空账户在三种协议下都合法 |
+| `Unit/NodeConfigBuilderTest.php` | 8 | 每个账户一个 client、`stats`/`policy` 编码成对象而非数组、API 只听 127.0.0.1、空账户仍生成合法配置；REALITY 的 `realitySettings`（`serverNames`/`shortIds` 必须是数组）、WebSocket 的 `wsSettings.path`、空账户在三种协议下都合法、`HandlerService` 只在显式要求时出现 |
 | `Feature/NodeProtocolTest.php` | 9 | 三种协议的订阅 URI（`ss://` 与 `vless://` 的 `pbk`/`sid`/`sni`/`flow`/`path`）、后台建 REALITY 节点且私钥不出现在 props、WebSocket 节点带自己的 path、非法协议被拒、一键安装把协议带进令牌、REALITY 节点必须有 `dest` |
 | `Feature/SubscriptionFormatsTest.php` | 17 | Clash / sing-box 两种完整配置、REALITY 的 `reality-opts`、WebSocket 不带 `tls`、名字里含引号与冒号不破坏 YAML、账户不可用时仍返回合法空文档、未知 target 回落默认格式；按 User-Agent 自动给 Clash YAML / sing-box JSON、认不出来的客户端仍拿 Base64、显式 `?target=` 压过 UA、三种格式都带 `Vary: User-Agent` |
 | `Feature/RealityDestTest.php` | 11 | 轮换密钥（公钥/私钥/short id 全变且探测结果被清空）、对非 REALITY 节点拒绝轮换、非管理员 403、探测命令写入正常/异常结果、异常时退出码非零、只检查 REALITY 节点、节点页暴露探测结果且不含私钥；结果新鲜时不重探、Shadowsocks 节点永不探、后台「立即检测」写入结果、目标异常时回显 error |
@@ -2177,7 +2213,7 @@ vendor/bin/pint --format agent
 | 节点自报地址 | 取请求 IP，容器/NAT/CDN 后面可能上报私网地址；用 `NODE_HOST=…` 覆盖，后台会给内网地址打标记 |
 | 节点端外网依赖 | 安装脚本要能访问 Xray 的下载源。GitHub 不通时用 `PANEL_XRAY_*`（见 `.env.example`）指向镜像，或用 `XRAY_VERSION` + `XRAY_DOWNLOAD_BASE` 环境变量覆盖 |
 | 节点健康 | `last_seen_at` 心跳 + **掉线邮件告警**（`panel:alert-offline`）+ **TCP 延迟**（`panel:check-latency`，见 §10.16）。**没有** CPU / 连接数采集，也没有"节点负载过高"告警；延迟是"面板到节点"的，不是"客户到节点"的 |
-| 套餐权益 | `device_limit` / `speed_limit_mbps` **只展示，节点端不强制**。Xray 没有按用户限速/限设备的原生能力，要做得上 tc / nftables 或改内核，属于节点侧工程 |
+| 套餐权益 | `device_limit` / `speed_limit_mbps` 仍是**只展示**：套餐级的差异化限速没有实现。节点侧现在支持**按源 IP** 的连接数/带宽上限（`panel.node.limit_connections` / `limit_mbps`，opt-in），那是对"设备数/限速"的近似，且全节点统一——一个用户在 3 台设备上就有 3 份额度。按账号的精确整形要在内核里做令牌桶 |
 | 节点删除 | 删掉节点行后，agent 会收到 401/403；**连续 5 次（约 5 分钟）后自停并禁用自己**，不用再手动 `systemctl disable`。想彻底清理仍需上机删 `/etc/aero-node` |
 | 一台机器多节点 | **不支持**：`/etc/aero-node`、`aero-node.service`、Xray 的 10085 端口都是单实例的 |
 | 更新的回滚 | 后台有「回滚到上一版」（用最近一份备份），但**只回代码**：数据库结构不回退，新版本新增的文件也不会被删 |

@@ -129,6 +129,30 @@ return [
         'reality_dest' => (string) env('PANEL_REALITY_DEST', 'www.microsoft.com:443'),
 
         /*
+         * 增量增删用户（`xray api adu/rmu`），改配置不再重启内核。
+         *
+         * **默认关闭**，因为 CLI 的参数形状没法在面板侧验证：一旦猜错，表现是
+         * "用户没被加上"——比重启 1 秒糟糕得多。开启后 agent 仍会在每次调用
+         * 失败时回退到整份配置 + 重启，所以最坏情况等于没开。
+         *
+         * 打开之前请在一台节点上验一次：改一个账号的套餐，看
+         * `journalctl -u aero-node` 里出现的是「增量应用」而不是「已应用新配置」。
+         */
+        'incremental_users' => (bool) env('PANEL_NODE_INCREMENTAL_USERS', false),
+
+        /*
+         * 按源 IP 的连接数与带宽上限（nftables），`0` = 不限。
+         *
+         * 这是**节点级、按 IP** 的近似，不是按账号：一个用户在 3 台设备上就有
+         * 3 份额度。真正的按账号整形要在内核里做令牌桶（见文档 §14 的说明）。
+         * 规则写在独立的 `inet aero_limits` 表里，只作用于节点监听端口，不碰
+         * SSH；agent 每次下发都会重算，关掉这两个值即自动清空。
+         */
+        'limit_connections' => (int) env('PANEL_NODE_CONN_LIMIT', 0),
+
+        'limit_mbps' => (int) env('PANEL_NODE_RATE_MBPS', 0),
+
+        /*
          * 节点掉线多久算掉线、告警间隔。
          *
          * `agent` 每分钟轮询一次，`isOnline()` 用 3 分钟做在线判定；这里刻意

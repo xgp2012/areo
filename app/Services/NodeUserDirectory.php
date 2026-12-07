@@ -27,6 +27,8 @@ final class NodeUserDirectory
      *     revision:string,
      *     accounts:int,
      *     xray_api:string,
+     *     incremental:bool,
+     *     limits:array{connections:int,mbps:int},
      *     users:list<array{uuid:string,email:string}>,
      *     xray_config:array<string, mixed>
      * }
@@ -34,18 +36,33 @@ final class NodeUserDirectory
     public function payload(Node $node): array
     {
         $users = $this->eligibleUsers($node);
-        $config = $this->configBuilder->build($node, $users);
+        $incremental = (bool) config('panel.node.incremental_users', false);
+        $config = $this->configBuilder->build($node, $users, $incremental);
+
+        /*
+         * 节点级、按源 IP 的整形上限（nftables），0 = 不限。
+         *
+         * 它不是 Xray 配置的一部分，却必须进 revision：否则只改这两个值时
+         * 配置没变、节点永远拿 304，规则就永远不会更新。
+         */
+        $limits = [
+            'connections' => max(0, (int) config('panel.node.limit_connections', 0)),
+            'mbps' => max(0, (int) config('panel.node.limit_mbps', 0)),
+        ];
 
         /*
          * The revision covers the whole config, not just the account list, so
          * changing a node's port or cipher also triggers a reload on the node.
          */
-        $revision = sha1(json_encode($config, JSON_THROW_ON_ERROR));
+        $revision = sha1(json_encode([$config, $limits], JSON_THROW_ON_ERROR));
 
         return [
             'revision' => $revision,
             'accounts' => count($users),
             'xray_api' => $this->configBuilder->apiAddress(),
+            // agent 用它决定要不要走 `xray api adu/rmu` 的增量路径（默认关）。
+            'incremental' => $incremental,
+            'limits' => $limits,
             // Kept for operators: "why is this account not on the node?" is
             // answered here without decoding the config.
             'users' => array_map(static fn (array $user): array => [

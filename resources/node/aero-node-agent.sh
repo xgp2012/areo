@@ -91,6 +91,132 @@ ensure_running() {
 }
 
 # --------------------------------------------------------------------------
+# 增量增删用户（`xray api adu/rmu`），为了加一个账号而不重启内核。
+#
+# **默认关闭**（面板侧 `panel.node.incremental_users`）：这两个子命令的参数形状
+# 没法在面板侧验证，猜错的表现是"用户没被加上"——比重启 1 秒糟糕得多。任何一步
+# 返回非零都会回退到整份配置 + 重启，所以最坏情况等于没开。
+# --------------------------------------------------------------------------
+
+# 除账户之外配置是否完全一致：改端口/协议/密钥必须走整份重启。
+users_only_changed() {
+    local old=$1 new=$2 a b
+
+    [ -s "$old" ] || return 1
+
+    a=$(jq -S 'del(.inbounds[0].settings.clients)' "$old" 2>/dev/null) || return 1
+    b=$(jq -S 'del(.inbounds[0].settings.clients)' "$new" 2>/dev/null) || return 1
+
+    [ "$a" = "$b" ]
+}
+
+apply_users_incrementally() {
+    local old=$1 new=$2 tag proto adds removes email count i payload rc=0
+
+    tag=$(jq -r '.inbounds[0].tag // empty' "$new" 2>/dev/null)
+    proto=$(jq -r '.inbounds[0].protocol // empty' "$new" 2>/dev/null)
+
+    [ -n "$tag" ] && [ -n "$proto" ] || return 1
+
+    # 按 email 比对：两种协议的 clients 都带 email（面板写的是 uuid）。
+    removes=$(jq -r --slurpfile new "$new" '
+        ($new[0].inbounds[0].settings.clients // [] | map(.email)) as $want
+        | .inbounds[0].settings.clients[]? | select(.email as $e | $want | index($e) | not) | .email
+    ' "$old" 2>/dev/null) || return 1
+
+    adds=$(jq -c --slurpfile old "$old" '
+        ($old[0].inbounds[0].settings.clients // [] | map(.email)) as $have
+        | [.inbounds[0].settings.clients[]? | select(.email as $e | $have | index($e) | not)]
+    ' "$new" 2>/dev/null) || return 1
+
+    for email in $removes; do
+        xray api rmu --server="${XRAY_API}" \
+            "{\"inboundTag\":\"${tag}\",\"email\":\"${email}\"}" >/dev/null 2>&1 || rc=1
+    done
+
+    count=$(printf '%s' "$adds" | jq 'length' 2>/dev/null || echo 0)
+    i=0
+
+    while [ "$i" -lt "$count" ]; do
+        payload=$(printf '%s' "$adds" | jq -c --arg tag "$tag" --arg proto "$proto" --argjson i "$i" '
+            .[$i] as $c
+            | if $proto == "vless" then
+                {inboundTag: $tag,
+                 user: {email: $c.email, level: 0,
+                        account: ({id: $c.id}
+                                  + (if ($c.flow // "") == "" then {} else {flow: $c.flow} end))}}
+              else
+                {inboundTag: $tag,
+                 user: {email: $c.email, level: 0, account: {password: $c.password}}}
+              end
+        ' 2>/dev/null) || { rc=1; break; }
+
+        xray api adu --server="${XRAY_API}" "$payload" >/dev/null 2>&1 || rc=1
+        i=$((i + 1))
+    done
+
+    [ "$rc" -eq 0 ] || log "增量增删用户失败，回退到整份配置 + 重启"
+
+    return "$rc"
+}
+
+# --------------------------------------------------------------------------
+# 按源 IP 的连接数与带宽上限（nftables）。
+#
+# 只作用于节点监听端口，规则写在独立的 `inet aero_limits` 表里——**绝不碰 SSH**，
+# 两个值都为 0 时整表删除。任何一步失败都回退成"不限制"，代理服务不受影响。
+#
+# 这是**节点级、按 IP** 的近似：同一个用户在 3 台设备上就有 3 份额度。真正的按
+# 账号整形得在内核里做令牌桶（见文档「已知边界」）。
+# --------------------------------------------------------------------------
+LIMITS_TABLE=aero_limits
+
+apply_limits() {
+    local conn=${1:-0} mbps=${2:-0} port rules
+
+    command -v nft >/dev/null 2>&1 || return 0
+
+    port=$(node_port)
+    [ -n "$port" ] || return 0
+
+    if [ "$conn" -le 0 ] && [ "$mbps" -le 0 ]; then
+        if nft list table inet "$LIMITS_TABLE" >/dev/null 2>&1; then
+            nft delete table inet "$LIMITS_TABLE" 2>/dev/null || true
+            log "已清除流量整形规则"
+        fi
+        return 0
+    fi
+
+    rules=""
+    if [ "$conn" -gt 0 ]; then
+        rules="${rules}        tcp dport ${port} meter cm_conn { ip saddr ct count over ${conn} } drop
+"
+    fi
+    if [ "$mbps" -gt 0 ]; then
+        rules="${rules}        tcp dport ${port} meter cm_rate { ip saddr limit rate over ${mbps} mbytes/second } drop
+"
+    fi
+
+    nft delete table inet "$LIMITS_TABLE" 2>/dev/null || true
+
+    if {
+        printf 'table inet %s {\n' "$LIMITS_TABLE"
+        printf '    chain input {\n'
+        printf '        type filter hook input priority -10; policy accept;\n'
+        printf '%s' "$rules"
+        printf '    }\n}\n'
+    } | nft -f - >/dev/null 2>&1; then
+        log "已应用流量整形：并发 ${conn} / 带宽 ${mbps} MB/s（按源 IP，端口 ${port}）"
+        return 0
+    fi
+
+    log "nftables 规则应用失败（不影响代理服务），已回退为不限制"
+    nft delete table inet "$LIMITS_TABLE" 2>/dev/null || true
+
+    return 1
+}
+
+# --------------------------------------------------------------------------
 # Config. The poll doubles as a heartbeat: the panel stamps nodes.last_seen_at
 # on every request, which is how "online" is decided.
 #
@@ -98,7 +224,7 @@ ensure_running() {
 # node re-downloaded the whole client list once a minute.
 # --------------------------------------------------------------------------
 apply_config() {
-    local revision body code tmp accounts test_output
+    local revision body code tmp accounts test_output incremental limit_conn limit_mbps
     local -a headers=(-H "Authorization: Bearer ${REPORT_TOKEN}" -H 'Accept: application/json')
 
     # 内核状态跟着每次轮询一起上报：面板只有拿到它，才能区分「agent 活着」
@@ -158,6 +284,9 @@ apply_config() {
     esac
 
     accounts=$(jq -r '.accounts // 0' < "$body" 2>/dev/null || echo '?')
+    incremental=$(jq -r '.incremental // false' < "$body" 2>/dev/null || echo false)
+    limit_conn=$(jq -r '.limits.connections // 0' < "$body" 2>/dev/null || echo 0)
+    limit_mbps=$(jq -r '.limits.mbps // 0' < "$body" 2>/dev/null || echo 0)
 
     # 临时文件必须以 `.json` 结尾：**Xray 按扩展名判断配置格式**
     # （日志里那行 `Reading config: &{… Format:json}` 就是它）。叫
@@ -183,6 +312,18 @@ apply_config() {
     fi
 
     chmod 600 "$tmp"
+
+    # 增量路径：只有账户变了、且面板打开了开关时，用 API 增删用户而不重启内核。
+    # 任何一步失败都会落到下面的整份配置 + 重启，所以最坏情况等于没开这个开关。
+    if [ "$incremental" = "true" ] && users_only_changed "$XRAY_CONFIG" "$tmp" \
+        && apply_users_incrementally "$XRAY_CONFIG" "$tmp"; then
+        mv -f "$tmp" "$XRAY_CONFIG"
+        printf '%s' "$revision" > "$REVISION_FILE"
+        apply_limits "$limit_conn" "$limit_mbps" || true
+        log "已增量应用用户变更（${accounts} 个账户，未重启内核）"
+        return 0
+    fi
+
     [ -f "$XRAY_CONFIG" ] && cp -f "$XRAY_CONFIG" "${XRAY_CONFIG}.bak"
 
     mv "$tmp" "$XRAY_CONFIG"
@@ -203,6 +344,7 @@ apply_config() {
     fi
 
     printf '%s' "$revision" > "$REVISION_FILE"
+    apply_limits "$limit_conn" "$limit_mbps" || true
     log "已应用新配置（${accounts} 个账户）并重载 Xray"
 }
 
@@ -317,6 +459,14 @@ self_check() {
     printf '  配置文件：%s\n' "$([ -s "$XRAY_CONFIG" ] && echo "$XRAY_CONFIG（$(stat -c %s "$XRAY_CONFIG") 字节）" || echo 不存在)"
     printf '  revision：%s\n' "$(cat "$REVISION_FILE" 2>/dev/null || echo '（还没成功应用过配置）')"
     printf '  流量缓冲：%s 行 / %s 字节\n' "$lines" "$bytes"
+
+    if command -v nft >/dev/null 2>&1 && nft list table inet "$LIMITS_TABLE" >/dev/null 2>&1; then
+        printf '  流量整形：%s 条规则（inet %s，按源 IP）\n' \
+            "$(nft -j list table inet "$LIMITS_TABLE" 2>/dev/null | grep -c '"meter"' || true)" \
+            "$LIMITS_TABLE"
+    else
+        printf '  流量整形：未启用\n'
+    fi
 
     if [ -s "$XRAY_CONFIG" ]; then
         if timeout 20 xray run -test -c "$XRAY_CONFIG" >/dev/null 2>&1; then
