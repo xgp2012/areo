@@ -74,19 +74,35 @@ final class MailSettings
         }
 
         try {
-            return Crypt::decryptString($stored);
+            /*
+             * 读的时候也 trim 一次：`setPassword()` 之前没做这件事，库里可能存着
+             * 带尾随空格的授权码。不 trim 的话那个空格会被原样发给服务器，回一个
+             * 535「认证失败」，而界面上密码显示"已设置"、看着完全正常。
+             * 让已经存坏的值自动恢复，比要求运维重新填一遍更省事。
+             */
+            $plain = trim(Crypt::decryptString($stored));
+
+            return $plain === '' ? null : $plain;
         } catch (Throwable) {
             // APP_KEY 变了或值被手改过：当作没设密码，别让整站挂掉。
             return null;
         }
     }
 
-    /** 传 null 或空串表示清空。 */
+    /**
+     * 传 null 或空串表示清空。
+     *
+     * **必须 trim**：授权码常从网页或短信里复制，尾部经常带一个空格或换行。
+     * 那个字符会被原样加密、原样发出去，服务器回 535，而面板上看不出任何异常
+     * ——这是真实踩过的坑，也是"怎么调都认证失败"最常见的原因。
+     */
     public static function setPassword(?string $plain): void
     {
+        $plain = $plain === null ? '' : trim($plain);
+
         Setting::put(
             'mail_password',
-            $plain === null || $plain === '' ? '' : Crypt::encryptString($plain),
+            $plain === '' ? '' : Crypt::encryptString($plain),
         );
     }
 

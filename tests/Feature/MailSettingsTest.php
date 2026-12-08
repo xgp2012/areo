@@ -9,6 +9,7 @@ use App\Support\EmailVerification;
 use App\Support\MailSettings;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Mail\Transport\ArrayTransport;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\URL;
 use Symfony\Component\Mime\Email;
@@ -126,6 +127,67 @@ class MailSettingsTest extends TestCase
         // 但同一份表单里的其它字段照常更新，别把整次提交当成没发生。
         $this->assertSame('465', (string) Setting::get('mail_port'));
         $this->assertSame('ssl', Setting::get('mail_encryption'));
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* 密码里的隐形字符 */
+    /* ------------------------------------------------------------------ */
+
+    /**
+     * 回归：授权码从网页或短信里复制时经常带一个尾随空格/换行。那个字符会被
+     * 原样加密、原样发出去，服务器回 535「认证失败」，而界面上密码显示
+     * "已设置"、看着完全正常——这是"怎么调都认证失败"最常见的形态。
+     */
+    public function test_a_password_with_surrounding_whitespace_is_trimmed(): void
+    {
+        MailSettings::setPassword("  secret-pass \n");
+
+        $this->assertSame('secret-pass', MailSettings::password());
+    }
+
+    /** 修复之前存进去的值带空白，读的时候也要能自动恢复，不必让运维重填。 */
+    public function test_a_password_stored_with_whitespace_is_trimmed_on_read(): void
+    {
+        Setting::put('mail_password', Crypt::encryptString('secret-pass '));
+
+        $this->assertSame('secret-pass', MailSettings::password());
+    }
+
+    /** 全是空白等于没设：`password_set` 应该显示"未设置"，而不是拿空格去认证。 */
+    public function test_an_all_whitespace_password_counts_as_not_set(): void
+    {
+        Setting::put('mail_password', Crypt::encryptString("  \n "));
+
+        $this->assertNull(MailSettings::password());
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* 诊断命令 */
+    /* ------------------------------------------------------------------ */
+
+    /**
+     * 连不上时要给出可读的结论并返回非零，而不是抛异常糊在页面上。
+     * 端口 1 是保留端口，本机上必然被拒。
+     */
+    public function test_the_mail_test_command_reports_a_refused_connection(): void
+    {
+        MailSettings::setPassword('secret-pass');
+        Setting::put('mail_host', '127.0.0.1');
+        Setting::put('mail_port', '1');
+        Setting::put('mail_username', 'user@example.com');
+        Setting::put('mail_encryption', 'none');
+        Setting::put('mail_from_address', 'user@example.com');
+
+        $this->artisan('panel:mail-test', ['--check-only' => true])
+            ->expectsOutputToContain('失败')
+            ->assertExitCode(1);
+    }
+
+    public function test_the_mail_test_command_refuses_to_run_when_nothing_is_configured(): void
+    {
+        $this->artisan('panel:mail-test', ['--check-only' => true])
+            ->expectsOutputToContain('还没配好')
+            ->assertExitCode(1);
     }
 
     public function test_an_invalid_port_or_encryption_is_rejected_and_stores_nothing(): void

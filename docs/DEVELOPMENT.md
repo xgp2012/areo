@@ -278,7 +278,7 @@ tests/
 ├── TestCase.php                  在 setUp 里写测试用安装锁（见 §11.2）
 ├── Unit/                         Format / EnvFile / NodeConfigBuilder / RealityProbe /
 │                                 NodeLatencyProbe（纯逻辑，不启框架）
-└── Feature/                      30 个类（+ Unit 6 个 = 36 个类）/ 413 个用例，见 §11.1
+└── Feature/                      30 个类（+ Unit 6 个 = 36 个类）/ 418 个用例，见 §11.1
 
 deploy/                           nginx.conf / rewrite.conf 示例
 install.sh                        宝塔上的一次性准备脚本
@@ -1560,6 +1560,30 @@ SMTP 配置存在 `settings` 表里（后台「站点设置 → 邮件」），*
 Laravel 11 起用 `scheme` 而不是 `encryption`：`ssl` → `smtps`，`tls` → `null`
 （Symfony 在 587 上自动 STARTTLS）。写错这一处，表现是"连接超时"而不是"加密错误"。
 
+#### 密码必须 trim：535 最常见的原因
+
+`MailSettings::setPassword()` 会 `trim()` 之后再加密，`password()` 读出时也 trim 一次。
+不这么做的话：授权码从网页或短信里复制时带一个尾随空格，那个字符会被**原样加密、
+原样发出去**，服务器回 `535 5.7.8 Authentication failed`，而界面上密码显示
+"已设置"、看着完全正常——运维只能一条条试，怎么调都不对。
+
+读的时候也 trim 是为了让**已经存坏的值自动恢复**，不必让运维重新填一遍。
+
+#### 排查：`php artisan panel:mail-test`
+
+```
+php artisan panel:mail-test                 # 检查到 AUTH，再发一封测试邮件给最早的管理员
+php artisan panel:mail-test --check-only    # 只检查连通性与认证，不发信
+php artisan panel:mail-test --to=a@b.com    # 指定收件人
+```
+
+它把一次发信拆成 `[连接] → [EHLO] → [STARTTLS] → [AUTH LOGIN] → [发信]`，每一步
+打印服务器的**原文**，失败时退出码非零。`535` 后面直接给出四条核对项（授权码 /
+服务未开 / 用户名不是完整邮箱 / 端口与加密方式不配套）——把"怎么调都不行"变成
+"哪一步红"。
+
+> 它是**只读探测**：`--check-only` 不投递任何邮件，可以放心在生产上跑。
+
 **注册流程**：配了 SMTP 就发一封验证邮件；发不出去也不让注册失败——账号已经建好，
 用户可以从登录页重发。开了「强制验证」则注册后**不登录**，跳到登录页提示查收邮件。
 
@@ -1787,7 +1811,7 @@ QuotaPeriod::resetIfDue()  traffic_used = 0，重置时刻往后推一个周期
 
 ### 11.1 现状
 
-**413 个用例 / 1993 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；此后新增的用例只跑过 SQLite）。
+**418 个用例 / 2000 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；此后新增的用例只跑过 SQLite）。
 
 ```bash
 php artisan test --compact          # 全量
@@ -1801,7 +1825,7 @@ vendor/bin/phpunit tests/Feature/PanelFlowTest.php
 | `Feature/NodeProvisioningTest.php` | 58 | 生成安装命令（按访问域名生成，不用 `APP_URL`）、令牌过期/复用/不可探测、脚本内容与引号逃逸、内核源默认值不得被单引号包住（`:-'` 负向断言）、下载失败不得伪装成成功、配置临时文件必须是 `*.json`（Xray 按扩展名判格式）、校验失败要打出 xray 原文、**内核缺失时拒绝注册**、agent 每轮带 `X-Kernel-State`、**重启后校验端口真的在听**、`-test`/重启加 timeout、spool 上限、两个 unit 的崩溃循环上限、`--check` 自检模式、`HandlerService` 只在开关打开时出现、payload 带 `incremental` 与 `limits`、只改上限也换 revision、增量路径受开关门控且失败回退、整形规则写在独立表且只打节点端口、HTTPS 守卫排在注册之前、内核镜像源可配、注册建节点、上报 IP 与 `NODE_HOST`、账户下发只含可连接账户、按套餐筛账户、revision 稳定性、ETag/304（304 仍算心跳与内核状态）、心跳、内核状态落库与非法值忽略、内网地址标记、节点页在线态、一键安装免参数、端口自动避让、上报国家改名、令牌自带国家码不被覆盖、非法国家码 |
 | `Feature/PanelUpdateTest.php` | 17 | 更新源地址存 settings 且压过 `.env`、后台保存/清空/非法 URL、按保存的地址发请求、新版本判定、同版本不更新、上游 500、`min_php` 太新时拒绝、staging 外归档被拒、sha256 不符、非管理员 403、**版本号来自 `VERSION` 且不含 BOM** |
 | `Feature/SettingsTest.php` | 14 | 站点设置：游客/非管理员拦截、五个键回显、保存落库、超长名称与非法配色被拒且不落半份、图标上传（PNG 生效、`.php` 与 SVG 被挡、删除后回落内置）、站点名与配色进共享 props、配色落进 Blade 外壳的 CSS 变量与 `theme-color`、默认 favicon 是内置机翼标 |
-| `Feature/MailSettingsTest.php` | 16 | SMTP 保存与回显、密码加密入库、留空不改密码、端口/加密方式校验、`apply()` 只在配好时写 config、注册发信（强制验证关/开两种分支）、未验证不能登录、签名链接验证并登录、签名被改判 403、重发不泄露邮箱是否存在、测试邮件发送与未配置报错 |
+| `Feature/MailSettingsTest.php` | 21 | SMTP 保存与回显、密码加密入库、留空不改密码、端口/加密方式校验、`apply()` 只在配好时写 config、注册发信（强制验证关/开两种分支）、未验证不能登录、签名链接验证并登录、签名被改判 403、重发不泄露邮箱是否存在、测试邮件发送与未配置报错、**密码尾部空白在存/读两侧都被 trim**、全空白密码视为未设置、诊断命令对拒绝连接与未配置给出可读结论 |
 | `Feature/PasswordResetTest.php` | 11 | 忘记密码页与 `mailConfigured` 提示、未知邮箱回同一句话且不发信、已知邮箱收到重置邮件、有效令牌改密码、重置吊销 remember-me、重置顺带验证未验证账号、无效令牌被拒、令牌不能重放、两次密码不一致、重置页带回 token 与 email |
 | `Feature/TicketTest.php` | 13 | 游客跳登录、只能看到自己的工单、建单（含首条消息）、缺标题被拒、越权读/回复别人的工单 404、追问已关闭的工单自动重开、自己关闭、管理员看全部并回复（`is_staff`）、管理员回复不改状态、关闭/重开、非管理员 403 |
 | `Feature/TrafficIdempotencyTest.php` | 6 | 同一个 `report_id` 只计一次、不同 id 各自计量、不带 id 仍计量、回执记下实际字节与账户数、同 id 不同 payload 以第一次为准、回执按节点隔离 |
@@ -2013,12 +2037,13 @@ SESSION_DRIVER CACHE_STORE QUEUE_CONNECTION
 
 ### 12.3 命令速查
 
-`php artisan list panel` 能列全。八个命令，四个需要 cron（见 §10.13）：
+`php artisan list panel` 能列全。九个命令，四个需要 cron（见 §10.13）：
 
 | 命令 | 做什么 | `--dry-run` | 需要 cron |
 | --- | --- | --- | --- |
 | `panel:package` | 打发布包（`--with-vendor` 只装生产依赖） | — | 否（发版时用） |
 | `panel:lock-installer` / `panel:unlock-installer` | 关掉 / 恢复 `/install` | — | 否 |
+| `panel:mail-test` | 逐步检查 SMTP（`--check-only` 不发信），见 §10.10 | — | 否（排查用） |
 | `panel:check-reality` | 探 REALITY 伪装目标（会写库，无 `--dry-run`） | — | **否**（搭在节点心跳上） |
 | `panel:check-latency` | 测面板→节点 TCP 延迟 | 有 | 是（每 5 分钟） |
 | `panel:notify-expiring` | 到期 / 流量提醒 | 有 | 是（每天 09:00） |
