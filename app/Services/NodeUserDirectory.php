@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\Node;
 use App\Models\User;
+use App\Support\NodeKernel;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -36,7 +37,14 @@ final class NodeUserDirectory
     public function payload(Node $node): array
     {
         $users = $this->eligibleUsers($node);
-        $incremental = (bool) config('panel.node.incremental_users', false);
+        /*
+         * 增量增删用户只有 Xray 有（`HandlerService`）。sing-box 的 `v2ray_api`
+         * 是只读的统计接口，改用户只能整份配置 + 重启——所以这里直接关掉，
+         * 别让 agent 拿着一个不存在的服务名去试。
+         */
+        $incremental = (bool) config('panel.node.incremental_users', false)
+            && NodeKernel::normalize($node->kernel) === NodeKernel::XRAY;
+
         $config = $this->configBuilder->build($node, $users, $incremental);
 
         /*

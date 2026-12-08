@@ -25,7 +25,11 @@ for key in PANEL_URL NODE_ID REPORT_URL REPORT_TOKEN USERS_URL XRAY_API; do
     fi
 done
 
-XRAY_CONFIG=/usr/local/etc/xray/config.json
+# 内核：xray（默认）或 singbox。老 agent.env 没有这几项时按 xray 走。
+NODE_KERNEL="${NODE_KERNEL:-xray}"
+KERNEL_BIN="${KERNEL_BIN:-/usr/local/bin/xray}"
+KERNEL_SERVICE="${KERNEL_SERVICE:-xray}"
+XRAY_CONFIG="${KERNEL_CONFIG:-/usr/local/etc/xray/config.json}"
 REVISION_FILE=/etc/aero-node/users.revision
 AUTH_FAIL_FILE=/etc/aero-node/auth-failures
 SPOOL_FILE=/etc/aero-node/spool.tsv
@@ -33,10 +37,37 @@ SYNC_INTERVAL="${SYNC_INTERVAL:-60}"
 
 log() { printf '[aero-agent] %s\n' "$*"; }
 
+# 校验一份配置。两个内核的命令不同，但都不启动服务。
+kernel_check() {
+    if [ "$NODE_KERNEL" = "singbox" ]; then
+        timeout 20 "$KERNEL_BIN" check -c "$1" 2>&1
+    else
+        timeout 20 "$KERNEL_BIN" run -test -c "$1" 2>&1
+    fi
+}
+
+# 读按用户的累计字节（读后清零）。
+#
+# Xray 的 CLI 直接给 `name: "user>>>uuid>>>traffic>>>uplink"` 这种文本，awk 就能解析；
+# sing-box 的 `v2ray_api` 是 gRPC，bash 说不上去——需要 aero-node-stats 助手
+# （见文档）。没有助手时这里返回非零，agent 记一次日志后跳过，不影响代理服务。
+kernel_stats() {
+    if [ "$NODE_KERNEL" = "singbox" ]; then
+        if [ ! -f /etc/aero-node/.stats-helper-missing ]; then
+            log "sing-box 内核：按用户计量需要 aero-node-stats 助手，暂不上报流量（见文档 §10.4）"
+            touch /etc/aero-node/.stats-helper-missing 2>/dev/null || true
+        fi
+
+        return 1
+    fi
+
+    timeout 20 "$KERNEL_BIN" api statsquery --server="${XRAY_API}" -pattern 'user>>>' -reset
+}
+
 # 这个节点该监听的端口：以面板下发的配置为准，读不到才退回安装时记下的值。
 node_port() {
     local port
-    port=$(jq -r '.inbounds[0].port // empty' "$XRAY_CONFIG" 2>/dev/null || true)
+    port=$(jq -r '(.inbounds[0].listen_port // .inbounds[0].port) // empty' "$XRAY_CONFIG" 2>/dev/null || true)
     [ -n "$port" ] || port=$(cat /etc/aero-node/port 2>/dev/null || true)
     printf '%s' "${port:-}"
 }
@@ -53,7 +84,7 @@ port_listening() {
 
 # 起不来的时候把 xray 自己的话捞出来，别让人去猜。
 xray_journal_tail() {
-    journalctl -u xray -n 5 --no-pager 2>/dev/null | sed 's/^/    /' >&2 || true
+    journalctl -u "$KERNEL_SERVICE" -n 5 --no-pager 2>/dev/null | sed 's/^/    /' >&2 || true
 }
 
 # spool 是本地缓冲：面板长时间不可达时它会一直长，撑爆磁盘比丢一段流量严重得多。
@@ -67,25 +98,25 @@ spool_guard() {
 }
 
 ensure_running() {
-    if systemctl is-active --quiet xray && port_listening; then
+    if systemctl is-active --quiet "$KERNEL_SERVICE" && port_listening; then
         return 0
     fi
 
-    if systemctl is-active --quiet xray; then
+    if systemctl is-active --quiet "$KERNEL_SERVICE"; then
         # 进程在、端口不在：典型是绑定失败（端口被占）或配置指向了别的端口。
-        log "Xray 进程在跑但 $(node_port) 端口没在监听，重启一次"
+        log "内核进程在跑但 $(node_port) 端口没在监听，重启一次"
     else
         log "Xray 未在运行，尝试启动"
     fi
 
-    timeout 20 systemctl restart xray || log "重启命令失败或超时"
+    timeout 20 systemctl restart "$KERNEL_SERVICE" || log "重启命令失败或超时"
     sleep 2
 
-    if systemctl is-active --quiet xray && port_listening; then
+    if systemctl is-active --quiet "$KERNEL_SERVICE" && port_listening; then
         return 0
     fi
 
-    log "Xray 仍未就绪（服务 $(systemctl is-active xray 2>/dev/null || true)，端口 $(node_port) 未监听），最近的日志："
+    log "内核仍未就绪（服务 $(systemctl is-active "$KERNEL_SERVICE" 2>/dev/null || true)，端口 $(node_port) 未监听），最近的日志："
     xray_journal_tail
     return 1
 }
@@ -230,7 +261,7 @@ apply_config() {
     # 内核状态跟着每次轮询一起上报：面板只有拿到它，才能区分「agent 活着」
     # 和「Xray 真的在跑」——否则内核崩了，节点照样显示"在线"。
     local kernel=running
-    systemctl is-active --quiet xray || kernel=stopped
+    systemctl is-active --quiet "$KERNEL_SERVICE" || kernel=stopped
     headers+=(-H "X-Kernel-State: ${kernel}")
 
     revision=$(cat "$REVISION_FILE" 2>/dev/null || true)
@@ -302,7 +333,7 @@ apply_config() {
     fi
     rm -f "$body"
 
-    if ! test_output=$(timeout 20 xray run -test -c "$tmp" 2>&1); then
+    if ! test_output=$(kernel_check "$tmp" 2>&1); then
         log "新配置未通过校验，保留旧配置"
         # 把 xray 的原话打出来。只说"未通过校验"等于让人去猜是哪个字段——
         # 上面那个扩展名问题就是因为这句话被吞掉，才查了这么久。
@@ -315,7 +346,7 @@ apply_config() {
 
     # 增量路径：只有账户变了、且面板打开了开关时，用 API 增删用户而不重启内核。
     # 任何一步失败都会落到下面的整份配置 + 重启，所以最坏情况等于没开这个开关。
-    if [ "$incremental" = "true" ] && users_only_changed "$XRAY_CONFIG" "$tmp" \
+    if [ "$incremental" = "true" ] && [ "$NODE_KERNEL" = "xray" ] && users_only_changed "$XRAY_CONFIG" "$tmp" \
         && apply_users_incrementally "$XRAY_CONFIG" "$tmp"; then
         mv -f "$tmp" "$XRAY_CONFIG"
         printf '%s' "$revision" > "$REVISION_FILE"
@@ -327,18 +358,18 @@ apply_config() {
     [ -f "$XRAY_CONFIG" ] && cp -f "$XRAY_CONFIG" "${XRAY_CONFIG}.bak"
 
     mv "$tmp" "$XRAY_CONFIG"
-    timeout 20 systemctl restart xray || true
+    timeout 20 systemctl restart "$KERNEL_SERVICE" || true
     sleep 2
 
     # 配置能过 `-test` 仍然可能起不来：端口被占、路径写错、绑定失败。
     # 而且 `is-active` 只说进程在，不说端口在——两个都要查，否则节点会静默变黑，
     # 面板上只剩一句"离线"，没有任何原因可查。
-    if ! systemctl is-active --quiet xray || ! port_listening; then
-        log "新配置没有真正起来（服务 $(systemctl is-active xray 2>/dev/null || true)，端口 $(node_port) 未监听），回滚到上一份"
+    if ! systemctl is-active --quiet "$KERNEL_SERVICE" || ! port_listening; then
+        log "新配置没有真正起来（服务 $(systemctl is-active "$KERNEL_SERVICE" 2>/dev/null || true)，端口 $(node_port) 未监听），回滚到上一份"
         xray_journal_tail
         if [ -f "${XRAY_CONFIG}.bak" ]; then
             cp -f "${XRAY_CONFIG}.bak" "$XRAY_CONFIG"
-            timeout 20 systemctl restart xray || log "回滚后仍未起来，请查 journalctl -u xray"
+            timeout 20 systemctl restart "$KERNEL_SERVICE" || log "回滚后仍未起来，请查 journalctl -u $KERNEL_SERVICE"
         fi
         return 1
     fi
@@ -358,7 +389,7 @@ apply_config() {
 collect_traffic() {
     spool_guard
 
-    xray api statsquery --server="${XRAY_API}" -pattern 'user>>>' -reset 2>/dev/null \
+    kernel_stats 2>/dev/null \
         | awk '
             /name: / {
                 line = $0
@@ -448,8 +479,8 @@ self_check() {
     fi
 
     printf '\n[aero] 节点自检（%s）\n' "$(date '+%F %T')"
-    printf '  内核版本：%s\n' "$(xray version 2>/dev/null | head -n1 || echo '未安装')"
-    printf '  xray 服务：%s\n' "$(systemctl is-active xray 2>/dev/null || true)"
+    printf '  内核版本：%s\n' "$("$KERNEL_BIN" version 2>/dev/null | head -n1 || echo '未安装')"
+    printf '  内核服务（%s）：%s\n' "$KERNEL_SERVICE" "$(systemctl is-active "$KERNEL_SERVICE" 2>/dev/null || true)"
     printf '  agent 服务：%s\n' "$(systemctl is-active aero-node 2>/dev/null || true)"
     if [ -z "$port" ]; then
         printf '  监听端口：未知（还没有配置文件，也没记下端口）\n'
@@ -469,7 +500,7 @@ self_check() {
     fi
 
     if [ -s "$XRAY_CONFIG" ]; then
-        if timeout 20 xray run -test -c "$XRAY_CONFIG" >/dev/null 2>&1; then
+        if kernel_check "$XRAY_CONFIG" >/dev/null 2>&1; then
             printf '  配置校验：通过\n'
         else
             printf '  配置校验：失败\n'

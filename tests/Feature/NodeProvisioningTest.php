@@ -223,9 +223,10 @@ class NodeProvisioningTest extends TestCase
         $token = $this->issue();
         $script = $this->get(route('nodes.install', ['token' => $token->token]))->getContent();
 
-        // 把 xray 的 stderr 留着，别再只留一句"未通过校验"。
-        $this->assertStringContainsString('xray run -test -c "$tmp" 2>&1', $script);
-        $this->assertStringNotContainsString('xray run -test -c "$tmp" >/dev/null 2>&1', $script);
+        // 把内核的 stderr 留着，别再只留一句"未通过校验"；命令按内核分派。
+        $this->assertStringContainsString('kernel_check "$tmp" 2>&1', $script);
+        $this->assertStringContainsString('timeout 20 "$KERNEL_BIN" run -test -c "$1" 2>&1', $script);
+        $this->assertStringContainsString('timeout 20 "$KERNEL_BIN" check -c "$1" 2>&1', $script);
         $this->assertStringContainsString('tail -n 3 >&2', $script);
     }
 
@@ -238,7 +239,7 @@ class NodeProvisioningTest extends TestCase
         $token = $this->issue();
         $script = $this->get(route('nodes.install', ['token' => $token->token]))->getContent();
 
-        $guard = strpos($script, '! xray version >/dev/null 2>&1');
+        $guard = strpos($script, '! "$KERNEL_BIN" version >/dev/null 2>&1');
         $register = strpos($script, '/api/nodes/register');
 
         $this->assertNotFalse($guard, '安装脚本缺少内核校验');
@@ -246,12 +247,72 @@ class NodeProvisioningTest extends TestCase
         $this->assertLessThan($register, $guard, '内核校验必须排在注册之前');
     }
 
+    /* ------------------------------------------------------------------ */
+    /* 内核可选：sing-box */
+    /* ------------------------------------------------------------------ */
+
+    public function test_a_sing_box_node_gets_a_sing_box_config(): void
+    {
+        $node = $this->node([
+            'kernel' => 'singbox',
+            'protocol' => 'vless-reality',
+            'reality_dest' => 'www.microsoft.com:443',
+            'reality_server_names' => 'www.microsoft.com',
+            'reality_private_key' => 'PRIVATE',
+            'reality_short_id' => 'abcd1234',
+        ]);
+
+        $config = $this->getJson(route('api.nodes.users', $node), ['Authorization' => 'Bearer node-secret'])
+            ->json('xray_config');
+
+        $this->assertSame('vless', $config['inbounds'][0]['type']);
+        $this->assertArrayHasKey('experimental', $config);
+        // Xray 专属的键一个都不该出现：混在一起说明分发改错了。
+        $this->assertArrayNotHasKey('policy', $config);
+        $this->assertArrayNotHasKey('api', $config);
+    }
+
+    /**
+     * sing-box 的 `v2ray_api` 是只读的统计接口，没有 HandlerService。
+     * 面板必须把增量关掉，否则 agent 会拿着一个不存在的服务名去试。
+     */
+    public function test_incremental_updates_are_off_for_sing_box_even_when_the_flag_is_on(): void
+    {
+        config(['panel.node.incremental_users' => true]);
+
+        $node = $this->node(['kernel' => 'singbox']);
+
+        $payload = $this->getJson(route('api.nodes.users', $node), ['Authorization' => 'Bearer node-secret'])->json();
+
+        $this->assertFalse($payload['incremental']);
+        $this->assertNotContains('HandlerService', $payload['xray_config']['experimental'] ?? []);
+    }
+
+    public function test_the_install_command_carries_the_kernel(): void
+    {
+        $token = $this->issue(['kernel' => 'singbox']);
+        $script = $this->get(route('nodes.install', ['token' => $token->token]))->getContent();
+
+        $this->assertStringContainsString("NODE_KERNEL='singbox'", $script);
+        $this->assertStringContainsString('install_singbox', $script);
+        $this->assertStringContainsString("KERNEL_BIN='/usr/local/bin/sing-box'", $script);
+        $this->assertStringContainsString("KERNEL_SERVICE='sing-box'", $script);
+    }
+
+    public function test_an_old_token_without_a_kernel_still_installs_xray(): void
+    {
+        $token = $this->issue();
+        $script = $this->get(route('nodes.install', ['token' => $token->token]))->getContent();
+
+        $this->assertStringContainsString("NODE_KERNEL='xray'", $script);
+    }
+
     public function test_the_agent_sends_the_kernel_state_on_every_poll(): void
     {
         $token = $this->issue();
         $script = $this->get(route('nodes.install', ['token' => $token->token]))->getContent();
 
-        $this->assertStringContainsString('systemctl is-active --quiet xray || kernel=stopped', $script);
+        $this->assertStringContainsString('systemctl is-active --quiet "$KERNEL_SERVICE" || kernel=stopped', $script);
         $this->assertStringContainsString('X-Kernel-State: ${kernel}', $script);
     }
 
@@ -348,7 +409,7 @@ class NodeProvisioningTest extends TestCase
         $script = $this->get(route('nodes.install', ['token' => $token->token]))->getContent();
 
         $this->assertStringContainsString('port_listening()', $script);
-        $this->assertStringContainsString('! systemctl is-active --quiet xray || ! port_listening', $script);
+        $this->assertStringContainsString('! systemctl is-active --quiet "$KERNEL_SERVICE" || ! port_listening', $script);
         // 查不了（没有 ss、端口未知）时不能判成"坏了"，否则会误回滚好配置。
         $this->assertStringContainsString('command -v ss >/dev/null 2>&1 || return 0', $script);
     }
@@ -358,8 +419,8 @@ class NodeProvisioningTest extends TestCase
         $token = $this->issue();
         $script = $this->get(route('nodes.install', ['token' => $token->token]))->getContent();
 
-        $this->assertStringContainsString('timeout 20 xray run -test', $script);
-        $this->assertStringContainsString('timeout 20 systemctl restart xray', $script);
+        $this->assertStringContainsString('timeout 20 "$KERNEL_BIN" run -test', $script);
+        $this->assertStringContainsString('timeout 20 systemctl restart "$KERNEL_SERVICE"', $script);
     }
 
     /** 面板长时间不可达时 spool 会一直长；撑爆磁盘比丢一段流量严重得多。 */
@@ -379,8 +440,9 @@ class NodeProvisioningTest extends TestCase
         $token = $this->issue();
         $script = $this->get(route('nodes.install', ['token' => $token->token]))->getContent();
 
-        $this->assertSame(2, substr_count($script, 'StartLimitBurst'), '两个 unit 都要有重启上限');
-        $this->assertSame(2, substr_count($script, 'StartLimitIntervalSec=300'));
+        // 三个 unit：xray、sing-box（按内核二选一）、agent。
+        $this->assertSame(3, substr_count($script, 'StartLimitBurst'));
+        $this->assertSame(3, substr_count($script, 'StartLimitIntervalSec=300'));
     }
 
     /** 出问题时一条命令就能拿到全部事实，不必再人工拼检查。 */

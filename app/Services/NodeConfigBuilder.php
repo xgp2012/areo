@@ -3,16 +3,17 @@
 namespace App\Services;
 
 use App\Models\Node;
+use App\Support\NodeKernel;
 use App\Support\NodeProtocol;
 use RuntimeException;
 
 /**
- * Builds the Xray configuration a node should run.
+ * 节点该跑的那份配置——按内核分发：Xray（默认，本类自己生成）或 sing-box
+ * （交给 {@see SingBoxConfigBuilder}）。
  *
- * Lives on the panel rather than in the shell agent so it can be tested: the
- * agent only writes the file it is handed and restarts the service. Getting
- * this wrong on a node is expensive to debug, and a shell heredoc cannot be
- * unit tested.
+ * 生成逻辑放在面板而不是 shell agent 里，是为了能被单测覆盖：agent 只负责把
+ * 拿到的东西落盘并重启服务。在节点上发现配置错一次，代价比在这里写错一次高
+ * 得多，而 heredoc 里的 JSON 没法单测。
  *
  * `stats` + `policy.levels.0.statsUser*` are what make per-account counters
  * available; without them `statsquery` returns totals only and every account
@@ -27,6 +28,12 @@ final class NodeConfigBuilder
 
     /** REALITY's TLS-in-TLS mitigation; without it Vision clients fail. */
     private const REALITY_FLOW = 'xtls-rprx-vision';
+
+    /**
+     * sing-box 分支。给默认值是为了让单测能直接 `new NodeConfigBuilder`：
+     * 容器会正常注入，测试里用不上就退化成懒加载。
+     */
+    public function __construct(private readonly ?SingBoxConfigBuilder $singBox = null) {}
 
     public function apiAddress(): string
     {
@@ -43,6 +50,11 @@ final class NodeConfigBuilder
      */
     public function build(Node $node, array $users, bool $incrementalUsers = false): array
     {
+        // 换内核不改线协议：客户端拿到的 `vless://…` 完全一样，只是服务端实现换了。
+        if (NodeKernel::normalize($node->kernel) === NodeKernel::SINGBOX) {
+            return ($this->singBox ?? new SingBoxConfigBuilder)->build($node, $users);
+        }
+
         return [
             'log' => ['loglevel' => 'warning'],
             // `(object)` so the key encodes as `{}` — an empty PHP array would

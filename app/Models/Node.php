@@ -34,6 +34,8 @@ class Node extends Model
         'public_port',
         'method',
         'protocol',
+        // 服务端实现（xray / singbox）。客户端看不见，所以换内核不用换客户端。
+        'kernel',
         'password',
         'plugin',
         'plugin_opts',

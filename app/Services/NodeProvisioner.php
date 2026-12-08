@@ -6,6 +6,7 @@ use App\Models\Node;
 use App\Models\NodeProvisionToken;
 use App\Models\User;
 use App\Support\CountryNames;
+use App\Support\NodeKernel;
 use App\Support\NodeProtocol;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -84,6 +85,7 @@ final class NodeProvisioner
                 ? (string) config('panel.node.reality_dest', 'www.microsoft.com:443')
                 : null,
             'ws_path' => $protocol === NodeProtocol::VLESS_WS ? '/aero' : null,
+            'kernel' => NodeKernel::normalize((string) config('panel.node.default_kernel', NodeKernel::XRAY)),
         ];
     }
 
@@ -104,6 +106,7 @@ final class NodeProvisioner
             'port' => (int) $attributes['port'],
             'method' => $attributes['method'],
             'protocol' => $protocol,
+            'kernel' => NodeKernel::normalize($attributes['kernel'] ?? null),
             'reality_dest' => $attributes['reality_dest'] ?? null,
             'ws_path' => $attributes['ws_path'] ?? null,
             'created_by' => $creator?->id,
@@ -166,6 +169,8 @@ final class NodeProvisioner
                 'method' => $provision->method,
                 // 协议由令牌带过来；REALITY 的密钥对由 Node 的 creating 钩子生成。
                 'protocol' => $provision->protocol ?: NodeProtocol::SHADOWSOCKS,
+                // 内核同理：令牌没带（老令牌）就按 xray。
+                'kernel' => NodeKernel::normalize($provision->kernel),
                 'reality_dest' => $provision->reality_dest,
                 'ws_path' => $provision->ws_path,
                 'is_active' => true,

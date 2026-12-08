@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Node;
 use App\Services\NodeProvisioner;
 use App\Services\RealityDestChecker;
+use App\Support\NodeKernel;
 use App\Support\NodeProtocol;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -34,6 +35,8 @@ class NodeController extends Controller
                 'method' => $node->method,
                 // 协议决定客户端拿到 ss:// 还是 vless://，也决定下面几个字段有没有值。
                 'protocol' => $node->protocol,
+                // 服务端实现（xray / singbox）：客户端看不见，换它不用换客户端。
+                'kernel' => NodeKernel::normalize($node->kernel),
                 'link_scheme' => $node->linkScheme(),
                 'reality_public_key' => $node->reality_public_key,
                 'reality_short_id' => $node->reality_short_id,
@@ -77,6 +80,7 @@ class NodeController extends Controller
                 'report_url' => route('api.nodes.traffic', $node),
             ]),
             'protocols' => NodeProtocol::options(),
+            'kernels' => NodeKernel::options(),
             'groups' => Node::query()->distinct()->pluck('group'),
             /*
              * 一键安装挑了什么，得让运营者看得见：命令里只有令牌，看不出端口
@@ -102,6 +106,8 @@ class NodeController extends Controller
             'port' => ['required', 'integer', 'min:1', 'max:65535'],
             'method' => ['nullable', 'string', 'max:32'],
             'protocol' => ['nullable', 'string', Rule::in(NodeProtocol::keys())],
+            // 内核：留空按 xray（历史行为）。
+            'kernel' => ['nullable', 'string', Rule::in(NodeKernel::KEYS)],
             'reality_dest' => ['nullable', 'string', 'max:120', 'required_if:protocol,'.NodeProtocol::VLESS_REALITY],
             'ws_path' => ['nullable', 'string', 'max:64', 'regex:/^\//', 'required_if:protocol,'.NodeProtocol::VLESS_WS],
         ]);
@@ -126,6 +132,8 @@ class NodeController extends Controller
     {
         $data = $request->validate([
             'protocol' => ['nullable', 'string', Rule::in(NodeProtocol::keys())],
+            // 内核：留空按 xray（历史行为）。
+            'kernel' => ['nullable', 'string', Rule::in(NodeKernel::KEYS)],
         ]);
 
         $defaults = $this->provisioner->quickDefaults($data['protocol'] ?? null);
@@ -251,6 +259,8 @@ class NodeController extends Controller
             // 加密方式只对 shadowsocks 有意义；VLESS 节点留空即沿用列默认值。
             'method' => ['nullable', 'string', 'max:32'],
             'protocol' => ['nullable', 'string', Rule::in(NodeProtocol::keys())],
+            // 内核：留空按 xray（历史行为）。
+            'kernel' => ['nullable', 'string', Rule::in(NodeKernel::KEYS)],
             'reality_dest' => ['nullable', 'string', 'max:120', 'required_if:protocol,'.NodeProtocol::VLESS_REALITY],
             'reality_server_names' => ['nullable', 'string', 'max:255'],
             'ws_path' => ['nullable', 'string', 'max:64', 'regex:/^\//', 'required_if:protocol,'.NodeProtocol::VLESS_WS],

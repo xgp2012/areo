@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\NodeProvisionToken;
+use App\Support\NodeKernel;
 use App\Support\NodeProtocol;
 
 /**
@@ -39,6 +40,13 @@ final class NodeInstallScript
             '__NODE_METHOD__' => $this->singleQuoteSafe($token->method),
             '__NODE_PROTOCOL__' => $this->singleQuoteSafe(NodeProtocol::label($token->protocol)),
             '__NODE_REALITY__' => $token->protocol === NodeProtocol::VLESS_REALITY ? '1' : '0',
+            '__NODE_KERNEL__' => NodeKernel::normalize($token->kernel),
+            '__KERNEL_BIN__' => NodeKernel::binary(NodeKernel::normalize($token->kernel)),
+            '__KERNEL_SERVICE__' => NodeKernel::service(NodeKernel::normalize($token->kernel)),
+            '__KERNEL_CONFIG__' => NodeKernel::configPath(NodeKernel::normalize($token->kernel)),
+            '__SINGBOX_VERSION__' => $this->singleQuoteSafe((string) config('panel.node.singbox_version')),
+            '__SINGBOX_DOWNLOAD_BASE__' => $this->singleQuoteSafe((string) config('panel.node.singbox_download_base')),
+            '__SINGBOX_RELEASE_API__' => $this->singleQuoteSafe((string) config('panel.node.singbox_release_api')),
             '__XRAY_INSTALL_SCRIPT__' => $this->singleQuoteSafe((string) config('panel.node.install_script')),
             '__XRAY_DOWNLOAD_BASE__' => $this->singleQuoteSafe((string) config('panel.node.download_base')),
             '__XRAY_RELEASE_API__' => $this->singleQuoteSafe((string) config('panel.node.release_api')),
@@ -84,6 +92,11 @@ NODE_PORT='__NODE_PORT__'
 NODE_METHOD='__NODE_METHOD__'
 NODE_PROTOCOL='__NODE_PROTOCOL__'
 NODE_IS_REALITY='__NODE_REALITY__'
+# 内核：xray（默认）或 singbox。客户端看不见它——同一个线协议两个实现。
+NODE_KERNEL='__NODE_KERNEL__'
+KERNEL_BIN='__KERNEL_BIN__'
+KERNEL_SERVICE='__KERNEL_SERVICE__'
+KERNEL_CONFIG='__KERNEL_CONFIG__'
 
 # 加密方式只对 shadowsocks 有意义；VLESS 节点打印它是误导。
 NODE_LABEL="$NODE_PROTOCOL"
@@ -106,7 +119,7 @@ XRAY_RELEASE_API="${XRAY_RELEASE_API:-$XRAY_RELEASE_API_DEFAULT}"
 
 AGENT_PATH=/usr/local/bin/aero-node-agent.sh
 CONF_DIR=/etc/aero-node
-XRAY_CONFIG=/usr/local/etc/xray/config.json
+XRAY_CONFIG="$KERNEL_CONFIG"
 
 log() { printf '\033[36m[aero]\033[0m %s\n' "$*"; }
 warn() { printf '\033[33m[aero]\033[0m %s\n' "$*" >&2; }
@@ -249,24 +262,92 @@ UNIT
     systemctl daemon-reload
 }
 
-if command -v xray >/dev/null 2>&1; then
-    log "已检测到 Xray：$(xray version | head -n1)"
-else
-    log "安装 Xray…"
-    if ! install_xray_official; then
-        warn "官方安装脚本失败，改用直接下载"
-        install_xray_fallback
+# --------------------------------------------------------------------------
+# sing-box（可选内核）
+# --------------------------------------------------------------------------
+install_singbox() {
+    local arch version tmp url bin
+
+    case "$(uname -m)" in
+        x86_64|amd64) arch=amd64 ;;
+        aarch64|arm64) arch=arm64 ;;
+        armv7l) arch=armv7 ;;
+        *) die "不支持的架构：$(uname -m)" ;;
+    esac
+
+    version="${SINGBOX_VERSION:-}"
+    if [ -z "$version" ]; then
+        version=$(curl -fsSL --max-time 20 "$SINGBOX_RELEASE_API" \
+            | jq -r '.tag_name // empty' 2>/dev/null || true)
     fi
-    command -v xray >/dev/null 2>&1 || install_xray_fallback
+    [ -n "$version" ] || die "无法确定 sing-box 版本，请设置 SINGBOX_VERSION（如 v1.11.0）后重试"
+
+    tmp=$(mktemp -d)
+    # 资产名不带 v：v1.11.0 → sing-box-1.11.0-linux-amd64.tar.gz
+    url="${SINGBOX_DOWNLOAD_BASE}/${version}/sing-box-${version#v}-linux-${arch}.tar.gz"
+
+    log "下载 ${url}"
+    curl -fsSL --max-time 180 -o "$tmp/sing-box.tar.gz" "$url" \
+        || die "下载 sing-box 失败，请检查服务器能否访问 ${SINGBOX_DOWNLOAD_BASE}"
+
+    tar -xzf "$tmp/sing-box.tar.gz" -C "$tmp" || die "解压 sing-box 失败"
+
+    bin=$(find "$tmp" -type f -name sing-box | head -n1)
+    [ -n "$bin" ] || die "压缩包里没有 sing-box 二进制"
+    install -m 0755 "$bin" "$KERNEL_BIN"
+    rm -rf "$tmp"
+
+    mkdir -p "$(dirname "$KERNEL_CONFIG")"
+
+    cat > "/etc/systemd/system/${KERNEL_SERVICE}.service" <<UNIT
+[Unit]
+Description=sing-box Service
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=10
+
+[Service]
+Type=simple
+ExecStart=${KERNEL_BIN} run -c ${KERNEL_CONFIG}
+Restart=on-failure
+RestartSec=5
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    systemctl daemon-reload
+}
+
+if [ "$NODE_KERNEL" = "singbox" ]; then
+    if command -v sing-box >/dev/null 2>&1; then
+        log "已检测到 sing-box：$(sing-box version 2>&1 | head -n1)"
+    else
+        log "安装 sing-box…"
+        install_singbox
+    fi
+else
+    if command -v xray >/dev/null 2>&1; then
+        log "已检测到 Xray：$(xray version | head -n1)"
+    else
+        log "安装 Xray…"
+        if ! install_xray_official; then
+            warn "官方安装脚本失败，改用直接下载"
+            install_xray_fallback
+        fi
+        command -v xray >/dev/null 2>&1 || install_xray_fallback
+    fi
 fi
 
 # 注册前硬校验内核真的在。没有这一步时，下载/安装"看起来成功"但二进制缺失，
 # 脚本会继续注册，最后得到一台「在线但没有内核」的节点：面板显示一切正常，
 # 客户端一条都连不上，而原因在几小时之后才会被发现。
-if ! command -v xray >/dev/null 2>&1 || ! xray version >/dev/null 2>&1; then
-    die "Xray 没有装上（找不到可用的 /usr/local/bin/xray）。已中止注册：先装好内核再重跑本命令，否则会得到一台「在线但连不上」的节点。"
+if ! command -v "$KERNEL_BIN" >/dev/null 2>&1 || ! "$KERNEL_BIN" version >/dev/null 2>&1; then
+    die "$(basename "$KERNEL_BIN") 没有装上（找不到可用的 ${KERNEL_BIN}）。已中止注册：先装好内核再重跑本命令，否则会得到一台「在线但连不上」的节点。"
 fi
-log "内核就绪：$(xray version | head -n1)"
+log "内核就绪：$("$KERNEL_BIN" version 2>&1 | head -n1)"
+
 
 # --------------------------------------------------------------------------
 # Register with the panel
@@ -333,6 +414,11 @@ USERS_URL='${USERS_URL}'
 # 自更新用：面板把同一份 agent 脚本从这里下发，节点比对哈希后自行替换。
 AGENT_URL='${PANEL_URL}/api/nodes/${NODE_ID}/agent'
 XRAY_API='${XRAY_API}'
+# 内核：xray 或 singbox。agent 据此选择校验命令、服务名与配置路径。
+NODE_KERNEL='${NODE_KERNEL}'
+KERNEL_BIN='${KERNEL_BIN}'
+KERNEL_SERVICE='${KERNEL_SERVICE}'
+KERNEL_CONFIG='${KERNEL_CONFIG}'
 SYNC_INTERVAL=60
 ENV
 chmod 600 "${CONF_DIR}/agent.env"

@@ -108,6 +108,22 @@ return [
         'release_api' => env('PANEL_XRAY_RELEASE_API', 'https://api.github.com/repos/XTLS/Xray-core/releases/latest'),
 
         /*
+         * 节点内核。`xray` 是历史行为；`singbox` 走 sing-box 的配置与安装路径。
+         * 客户端**看不见**内核：VLESS + REALITY 是线协议，两个实现都认。
+         *
+         * 注意：sing-box 的按用户计量是 gRPC（`v2ray_api`），需要 aero-node-stats
+         * 助手；在那之前 sing-box 节点能跑但不计量（见 §10.4）。
+         */
+        'default_kernel' => env('PANEL_NODE_KERNEL', 'xray'),
+
+        // sing-box 的下载源。版本留空表示取 releases/latest。
+        'singbox_version' => env('PANEL_SINGBOX_VERSION', ''),
+
+        'singbox_download_base' => env('PANEL_SINGBOX_DOWNLOAD_BASE', 'https://github.com/SagerNet/sing-box/releases/download'),
+
+        'singbox_release_api' => env('PANEL_SINGBOX_RELEASE_API', 'https://api.github.com/repos/SagerNet/sing-box/releases/latest'),
+
+        /*
          * Defaults for the one-click install button. The operator should not
          * have to answer a form to add a line: the panel picks the next free
          * port, the default cipher and a placeholder name, and the node fills

@@ -28,6 +28,7 @@ const props = defineProps({
     groups: { type: Array, default: () => [] },
     /* 默认空数组：真正的兜底在 protocolOptions 里，defineProps 是提升的，引用不到本地常量。 */
     protocols: { type: Array, default: () => [] },
+    kernels: { type: Array, default: () => [] },
 });
 
 const protocolOptions = computed(() =>
@@ -83,6 +84,7 @@ const blank = () => ({
     // NAT 映射时客户端要连的端口；留空表示与 port 相同。
     public_port: '',
     protocol: 'shadowsocks',
+    kernel: 'xray',
     method: 'aes-256-gcm',
     reality_dest: '',
     reality_server_names: '',
@@ -95,6 +97,15 @@ const blank = () => ({
 });
 
 const form = useForm(blank());
+
+const kernelOptions = computed(() =>
+    (props.kernels ?? []).length
+        ? props.kernels
+        : [
+              { value: 'xray', label: 'Xray' },
+              { value: 'singbox', label: 'sing-box' },
+          ],
+);
 
 const isShadowsocks = computed(() => form.protocol === 'shadowsocks');
 const isReality = computed(() => form.protocol === 'vless-reality');
@@ -155,6 +166,7 @@ const openEdit = (node) => {
         port: node.port ?? 8388,
         public_port: node.public_port ?? '',
         protocol: normalizeProtocol(node.protocol),
+        kernel: node.kernel ?? 'xray',
         method: METHODS.includes(node.method) ? node.method : (node.method || METHODS[0]),
         reality_dest: node.reality_dest ?? '',
         reality_server_names: node.reality_server_names ?? '',
@@ -423,6 +435,7 @@ const provisionForm = useForm({
     country_code: '',
     port: 8388,
     protocol: 'shadowsocks',
+    kernel: 'xray',
     method: 'aes-256-gcm',
     reality_dest: '',
     reality_server_names: '',
@@ -795,6 +808,29 @@ const seenLabel = (node) => {
                                 {{ protocolHint(form.protocol) }}
                             </p>
                             <p v-if="form.errors.protocol" class="field-error">{{ form.errors.protocol }}</p>
+                        </div>
+
+                        <div class="field">
+                            <label for="node-kernel" class="field-label">内核</label>
+                            <select
+                                id="node-kernel"
+                                v-model="form.kernel"
+                                class="select"
+                                :aria-invalid="!!form.errors.kernel"
+                            >
+                                <option
+                                    v-for="kernel in kernelOptions"
+                                    :key="kernel.value"
+                                    :value="kernel.value"
+                                >
+                                    {{ kernel.label }}
+                                </option>
+                            </select>
+                            <p class="field-hint">
+                                服务端实现，客户端看不见——换它不用换客户端。sing-box 节点的按用户计量还需
+                                aero-node-stats 助手，在那之前能跑但不计量。
+                            </p>
+                            <p v-if="form.errors.kernel" class="field-error">{{ form.errors.kernel }}</p>
                         </div>
 
                         <div class="field">
