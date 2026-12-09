@@ -278,7 +278,7 @@ tests/
 ├── TestCase.php                  在 setUp 里写测试用安装锁（见 §11.2）
 ├── Unit/                         Format / EnvFile / NodeConfigBuilder / RealityProbe /
 │                                 NodeLatencyProbe（纯逻辑，不启框架）
-└── Feature/                      30 个类（+ Unit 6 个 = 36 个类）/ 428 个用例，见 §11.1
+└── Feature/                      30 个类（+ Unit 6 个 = 36 个类）/ 432 个用例，见 §11.1
 
 deploy/                           nginx.conf / rewrite.conf 示例
 install.sh                        宝塔上的一次性准备脚本
@@ -360,6 +360,7 @@ node_provision_tokens  一次性安装令牌，兑换后写 used_at 并指向新
 | `rate` | 倍率（100 = 1.0x） |
 | `port` | **监听**端口：写进 Xray 的 inbound，只在内网可达 |
 | `public_port` | **对外**端口（NAT 映射）。留空 = 与 `port` 相同；订阅链接与延迟探测一律走 `Node::publicPort()`，见 §10.9 |
+| `extra_ports` | **附加监听端口**（JSON 数组）。外网 443/80 不可用或 NAT 只给了一个高位端口时，让同一台节点多听几个端口；每项 `{"port":8443,"public":30002}`，见 §10.1 |
 | `kernel_state` | agent 每轮上报的内核状态（`running` / `stopped`）。`kernelRunning()` 只在报告新鲜（3 分钟内）时相信它 |
 | `kernel_checked_at` | 上一次收到内核状态的时间；过期就不据此告警 |
 | `last_seen_at` | agent 每次拉账户列表时由面板写入；`isOnline()` = 3 分钟内有心跳 |
@@ -968,14 +969,19 @@ ss://base64url(method:secret)@host:port#urlencode(node_name)
 NAT 后面两者常常不同（外网 30001 → 内网 8443），写错的那一半在订阅里就是一个
 永远连不上的端口，而面板看不出任何异常。
 
-三处必须走 `Node::publicPort()`（留空时返回 `port`，所以没有 NAT 的节点行为不变）：
+**一个节点可以有多个端口**（`nodes.extra_ports`）。起因是真实网络条件：外网
+443/80 常常不可用，NAT 也只把某个高位端口映射进来。多听几个端口、订阅里每个
+端口一条线路，客户端哪条能通就用哪条——这比"赌一个端口"稳得多。
 
-| 位置 | 用错会怎样 |
+| 位置 | 取端口的方式 |
 | --- | --- |
-| `SubscriptionLinkBuilder`（`ss://` / `vless://`） | 客户端连内网端口，全部超时 |
-| `SubscriptionFormats`（Clash `port:` / sing-box `server_port`） | 同上 |
-| `panel:check-latency` 的探测目标 | 面板永远显示「测过但连不上」 |
-| `NodeConfigBuilder` 的 inbound | **这一处必须用 `port`**：它决定 Xray 监听哪个端口 |
+| `Node::endpointPairs()` | `[{port: 监听, public: 对外}, …]`，主端口在前、附加端口按端口号升序 |
+| `SubscriptionLinkBuilder` / `SubscriptionFormats` | 每个 pair 一条线路；多端口时名字带 ` :<对外端口>` 后缀（否则 Clash / sing-box 里重名会互相覆盖） |
+| `NodeConfigBuilder` / `SingBoxConfigBuilder` | 每个监听端口一个 inbound，tag 加 `-<port>` 后缀；账户列表完全一样 |
+| `panel:check-latency` 的探测目标 | 只探主端口（附加端口不重复探，避免告警噪音） |
+| `NodeConfigBuilder` 的 inbound | **必须用监听端口**：它决定 Xray 监听哪个端口 |
+
+只有一个端口时，订阅逐字节与之前一致——升级不会让现有客户端重新解析。
 
 **令牌可以轮换**：`POST /subscription/rotate`（登录用户，只作用于自己）换掉 `sub_token`，
 旧地址立刻 404。只换令牌、不动 `secret`，所以客户端里已导入的节点在重新同步前仍然可用 ——
@@ -1840,7 +1846,7 @@ QuotaPeriod::resetIfDue()  traffic_used = 0，重置时刻往后推一个周期
 
 ### 11.1 现状
 
-**428 个用例 / 2041 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；此后新增的用例只跑过 SQLite）。
+**432 个用例 / 2062 断言**，在 **SQLite** 上全绿（MySQL 8.0.29 上一轮 181 个用例全绿；此后新增的用例只跑过 SQLite）。
 
 ```bash
 php artisan test --compact          # 全量
@@ -1874,10 +1880,10 @@ vendor/bin/phpunit tests/Feature/PanelFlowTest.php
 | `Feature/PlanNodeAssignmentTest.php` | 7 | 订阅只输出套餐线路、空勾选回落全部、无套餐账户、只挂停用节点、后台勾选与清空、非法 node_id、套餐页可选项 |
 | `Feature/ReportingTest.php` | 7 | 30 天曲线按天求和、曲线与合计一致、展示时区分桶、`recorded_on` 时区、空账户、收入曲线按本地日分桶、**图表不得逐行取流量**（只允许聚合查询） |
 | `Feature/InstallerResumeTest.php` | 5 | 断点续装的三种分支 |
-| `Unit/NodeConfigBuilderTest.php` | 8 | 每个账户一个 client、`stats`/`policy` 编码成对象而非数组、API 只听 127.0.0.1、空账户仍生成合法配置；REALITY 的 `realitySettings`（`serverNames`/`shortIds` 必须是数组）、WebSocket 的 `wsSettings.path`、空账户在三种协议下都合法、`HandlerService` 只在显式要求时出现 |
-| `Unit/SingBoxConfigBuilderTest.php` | 6 | sing-box 的三种协议：SS 每账户一个口令且**没有** inbound 级兜底 password、REALITY 的 `tls.reality`（handshake/server_name/私钥/short_id）与 vision flow、WS 的 `transport` 且无 `tls`；`v2ray_api` 统计键 = uuid、只听 127.0.0.1；空账户仍是合法配置；`dest` 不带端口按 443 |
-| `Feature/NodeProtocolTest.php` | 9 | 三种协议的订阅 URI（`ss://` 与 `vless://` 的 `pbk`/`sid`/`sni`/`flow`/`path`）、后台建 REALITY 节点且私钥不出现在 props、WebSocket 节点带自己的 path、非法协议被拒、一键安装把协议带进令牌、REALITY 节点必须有 `dest` |
-| `Feature/SubscriptionFormatsTest.php` | 17 | Clash / sing-box 两种完整配置、REALITY 的 `reality-opts`、WebSocket 不带 `tls`、名字里含引号与冒号不破坏 YAML、账户不可用时仍返回合法空文档、未知 target 回落默认格式；按 User-Agent 自动给 Clash YAML / sing-box JSON、认不出来的客户端仍拿 Base64、显式 `?target=` 压过 UA、三种格式都带 `Vary: User-Agent` |
+| `Unit/NodeConfigBuilderTest.php` | 9 | 每个账户一个 client、`stats`/`policy` 编码成对象而非数组、API 只听 127.0.0.1、空账户仍生成合法配置；REALITY 的 `realitySettings`（`serverNames`/`shortIds` 必须是数组）、WebSocket 的 `wsSettings.path`、空账户在三种协议下都合法、`HandlerService` 只在显式要求时出现 |
+| `Unit/SingBoxConfigBuilderTest.php` | 7 | sing-box 的三种协议：SS 每账户一个口令且**没有** inbound 级兜底 password、REALITY 的 `tls.reality`（handshake/server_name/私钥/short_id）与 vision flow、WS 的 `transport` 且无 `tls`；`v2ray_api` 统计键 = uuid、只听 127.0.0.1；空账户仍是合法配置；`dest` 不带端口按 443 |
+| `Feature/NodeProtocolTest.php` | 10 | 三种协议的订阅 URI（`ss://` 与 `vless://` 的 `pbk`/`sid`/`sni`/`flow`/`path`）、后台建 REALITY 节点且私钥不出现在 props、WebSocket 节点带自己的 path、非法协议被拒、一键安装把协议带进令牌、REALITY 节点必须有 `dest` |
+| `Feature/SubscriptionFormatsTest.php` | 18 | Clash / sing-box 两种完整配置、REALITY 的 `reality-opts`、WebSocket 不带 `tls`、名字里含引号与冒号不破坏 YAML、账户不可用时仍返回合法空文档、未知 target 回落默认格式；按 User-Agent 自动给 Clash YAML / sing-box JSON、认不出来的客户端仍拿 Base64、显式 `?target=` 压过 UA、三种格式都带 `Vary: User-Agent` |
 | `Feature/RealityDestTest.php` | 11 | 轮换密钥（公钥/私钥/short id 全变且探测结果被清空）、对非 REALITY 节点拒绝轮换、非管理员 403、探测命令写入正常/异常结果、异常时退出码非零、只检查 REALITY 节点、节点页暴露探测结果且不含私钥；结果新鲜时不重探、Shadowsocks 节点永不探、后台「立即检测」写入结果、目标异常时回显 error |
 | `Feature/PanelUpdateSafetyTest.php` | 7 | 清单版本与包内 `VERSION` 不一致时拒绝（且不产生备份）、版本一致时能过这一关、包里没有 VERSION 时不比对、并发更新被锁拒绝、无备份时回滚被拒、`latestBackup()` 取最新一份、更新页暴露备份与维护模式状态 |
 | `Unit/RealityProbeTest.php` | 6 | TLS 1.3 才算正常、只支持 1.2 判异常、握手失败带原因、每个 serverNames 都要过、无端口默认 443、空目标不发起连接 |

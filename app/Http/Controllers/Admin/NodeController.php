@@ -32,6 +32,10 @@ class NodeController extends Controller
                 // NAT 映射：客户端实际要连的端口。为空表示与 `port` 相同。
                 'public_port' => $node->public_port,
                 'public_port_effective' => $node->publicPort(),
+                // 表单回填用（`8443, 9000:30000`）。
+                'extra_ports' => $this->formatExtraPorts($node),
+                // 客户端能用的全部端点：订阅里每个端口一条线路。
+                'endpoints' => $node->endpointPairs(),
                 'method' => $node->method,
                 // 协议决定客户端拿到 ss:// 还是 vless://，也决定下面几个字段有没有值。
                 'protocol' => $node->protocol,
@@ -245,7 +249,7 @@ class NodeController extends Controller
 
     private function validated(Request $request): array
     {
-        return $request->validate([
+        $data = $request->validate([
             'name' => ['required', 'string', 'max:64'],
             'group' => ['required', 'string', 'max:32'],
             'country_code' => ['required', 'string', 'size:2'],
@@ -256,6 +260,12 @@ class NodeController extends Controller
              * 两者相同（没有 NAT 的机器就是这种情况）。
              */
             'public_port' => ['nullable', 'integer', 'min:1', 'max:65535'],
+            /*
+             * 附加监听端口，文本形式：`8443, 9000:30000`（后者是 监听:对外）。
+             * 外网 443/80 不可用或 NAT 只给了一个高位端口时，多听几个端口，
+             * 订阅里每个端口一条线路，客户端哪条能通就用哪条。
+             */
+            'extra_ports' => ['nullable', 'string', 'max:255'],
             // 加密方式只对 shadowsocks 有意义；VLESS 节点留空即沿用列默认值。
             'method' => ['nullable', 'string', 'max:32'],
             'protocol' => ['nullable', 'string', Rule::in(NodeProtocol::keys())],
@@ -270,5 +280,62 @@ class NodeController extends Controller
             'is_active' => ['required', 'boolean'],
             'sort' => ['nullable', 'integer', 'min:0'],
         ]);
+
+        // 附加端口是文本输入，在这里解析成 JSON（`8443, 9000:30000`）。
+        $data['extra_ports'] = $this->parseExtraPorts($request->input('extra_ports'));
+
+        return $data;
+    }
+
+    /**
+     * `8443, 9000:30000` → `[{"port":8443},{"port":9000,"public":30000}]`。
+     *
+     * 认中文逗号与空白分隔；非法项直接丢掉（运营者手抖打错一个数字，不该让
+     * 整次保存失败）。空输入返回 null，表示"没有附加端口"。
+     *
+     * @return list<array{port:int, public?:int}>|null
+     */
+    private function parseExtraPorts(mixed $raw): ?array
+    {
+        if (! is_string($raw) || trim($raw) === '') {
+            return null;
+        }
+
+        $list = [];
+
+        foreach (preg_split('/[\s,，、]+/u', trim($raw)) ?: [] as $chunk) {
+            if ($chunk === '') {
+                continue;
+            }
+
+            $parts = explode(':', $chunk);
+            $port = (int) ($parts[0] ?? 0);
+
+            if ($port < 1 || $port > 65535) {
+                continue;
+            }
+
+            $item = ['port' => $port];
+            $public = (int) ($parts[1] ?? 0);
+
+            if ($public >= 1 && $public <= 65535 && $public !== $port) {
+                $item['public'] = $public;
+            }
+
+            $list[$port] = $item;
+        }
+
+        return $list === [] ? null : array_values($list);
+    }
+
+    /** 表单回填：把 JSON 再拼回 `8443, 9000:30000`。 */
+    private function formatExtraPorts(Node $node): string
+    {
+        return implode(', ', array_map(
+            static fn (array $pair): string => ($pair['public'] ?? null) !== null
+                ? $pair['port'].':'.$pair['public']
+                : (string) $pair['port'],
+            $node->extraPortList(),
+        ));
     }
 }

@@ -43,9 +43,11 @@ final class SingBoxConfigBuilder
      */
     public function build(Node $node, array $users): array
     {
+        $inbounds = $this->nodeInbounds($node, $users);
+
         return [
             'log' => ['level' => 'warn', 'timestamp' => true],
-            'inbounds' => [$this->nodeInbound($node, $users)],
+            'inbounds' => $inbounds,
             'outbounds' => [
                 ['type' => 'direct', 'tag' => 'direct'],
             ],
@@ -58,11 +60,37 @@ final class SingBoxConfigBuilder
                         'enabled' => true,
                         // `name` 就是统计键，我们用 uuid，和 Xray 的 email 对齐。
                         'users' => array_map(static fn (array $user): string => $user['uuid'], $users),
-                        'inbounds' => [$this->tag($node)],
+                        // 每个监听端口的 tag 都要列上，否则只统计到其中一个。
+                        'inbounds' => array_map(static fn (array $inbound): string => $inbound['tag'], $inbounds),
                     ],
                 ],
             ],
         ];
+    }
+
+    /**
+     * 每个监听端口一个 inbound（tag 唯一），账户列表完全一样。
+     *
+     * @param  list<array{uuid:string,secret:string,email:string}>  $users
+     * @return list<array<string, mixed>>
+     */
+    private function nodeInbounds(Node $node, array $users): array
+    {
+        $primary = (int) $node->port;
+        $inbounds = [];
+
+        foreach ($node->listeningPorts() as $port) {
+            $inbound = $this->nodeInbound($node, $users);
+            $inbound['listen_port'] = $port;
+
+            if ($port !== $primary) {
+                $inbound['tag'] = $inbound['tag'].'-'.$port;
+            }
+
+            $inbounds[] = $inbound;
+        }
+
+        return $inbounds;
     }
 
     /** @return array<string, mixed> */
@@ -73,11 +101,6 @@ final class SingBoxConfigBuilder
             NodeProtocol::VLESS_WS => $this->vlessWsInbound($node, $users),
             default => $this->shadowsocksInbound($node, $users),
         };
-    }
-
-    private function tag(Node $node): string
-    {
-        return $node->protocol === NodeProtocol::SHADOWSOCKS ? 'ss-in' : 'vless-in';
     }
 
     /**

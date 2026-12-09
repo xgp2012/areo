@@ -202,6 +202,44 @@ class NodeProtocolTest extends TestCase
     }
 
     /**
+     * 附加端口：文本 `8443, 9000:30000` 解析成 JSON，清空即回落成单端口。
+     */
+    public function test_admin_can_save_and_clear_extra_ports(): void
+    {
+        $admin = $this->admin();
+
+        $payload = [
+            'name' => '多端口',
+            'group' => '亚太',
+            'country_code' => 'HK',
+            'host' => 'multi.example.com',
+            'port' => 443,
+            'extra_ports' => '8443, 9000:30000',
+            'method' => 'aes-256-gcm',
+            'protocol' => 'shadowsocks',
+            'is_active' => true,
+        ];
+
+        $this->actingAs($admin)->post(route('admin.nodes.store'), $payload)->assertRedirect();
+
+        $node = Node::sole();
+
+        $this->assertSame([['port' => 8443], ['port' => 9000, 'public' => 30000]], $node->extra_ports);
+        $this->assertSame([443, 8443, 9000], $node->listeningPorts());
+        $this->assertSame(
+            [['port' => 443, 'public' => 443], ['port' => 8443, 'public' => 8443], ['port' => 9000, 'public' => 30000]],
+            $node->endpointPairs(),
+        );
+
+        $this->actingAs($admin)
+            ->put(route('admin.nodes.update', $node), [...$payload, 'extra_ports' => ''])
+            ->assertRedirect();
+
+        $this->assertNull($node->fresh()->extra_ports);
+        $this->assertSame([443], $node->fresh()->listeningPorts());
+    }
+
+    /**
      * NAT 映射：外网端口由服务商指定，与节点上 Xray 的监听端口不同。
      * 后台要能存，也要能在清空后回落成监听端口。
      */

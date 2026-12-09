@@ -57,6 +57,35 @@ class NodeConfigBuilderTest extends TestCase
     }
 
     /**
+     * 外网 443/80 不可用时，一台节点可以多听几个端口：每个端口一个 inbound，
+     * tag 必须唯一，账户列表完全一样。
+     */
+    public function test_each_extra_port_gets_its_own_inbound(): void
+    {
+        $node = $this->node([
+            'port' => 443,
+            'extra_ports' => [['port' => 8443], ['port' => 2053, 'public' => 30003]],
+        ]);
+
+        $config = (new NodeConfigBuilder)->build($node, [
+            ['uuid' => 'u1', 'secret' => 's1', 'email' => 'u1'],
+        ]);
+
+        $inbounds = array_values(array_filter(
+            $config['inbounds'],
+            static fn (array $inbound): bool => $inbound['tag'] !== 'api',
+        ));
+
+        $this->assertSame([443, 2053, 8443], array_column($inbounds, 'port'));
+        $this->assertSame(['ss-in', 'ss-in-2053', 'ss-in-8443'], array_column($inbounds, 'tag'));
+
+        // 每个 inbound 的账户列表必须一致，否则某些端口上少人。
+        foreach ($inbounds as $inbound) {
+            $this->assertSame('s1', $inbound['settings']['clients'][0]['password']);
+        }
+    }
+
+    /**
      * `HandlerService` 只在调用方明确要求时才出现：它是运行时增删用户的前提，
      * 但多开一个能改运行时状态的接口就是多一个面，默认不给。
      */

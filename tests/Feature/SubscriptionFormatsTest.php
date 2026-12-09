@@ -359,6 +359,37 @@ class SubscriptionFormatsTest extends TestCase
     }
 
     /* ------------------------------------------------------------------ */
+    /* 多端口：外网 443/80 不可用时的退路 */
+    /* ------------------------------------------------------------------ */
+
+    /**
+     * 一台节点多听几个端口，订阅里每个端口一条线路，客户端哪条能通就用哪条。
+     * 名字必须能区分，否则 Clash / sing-box 里两条重名、后一条盖掉前一条。
+     */
+    public function test_a_multi_port_node_publishes_one_line_per_port(): void
+    {
+        $user = $this->member();
+        $this->node([
+            'name' => '多端口',
+            'host' => 'multi.example.com',
+            'port' => 443,
+            'extra_ports' => [['port' => 8443, 'public' => 30002]],
+        ]);
+
+        $decoded = base64_decode($this->get(route('subscription.show', $user->sub_token))->getContent());
+
+        $this->assertStringContainsString('multi.example.com:443', $decoded);
+        $this->assertStringContainsString('multi.example.com:30002', $decoded);
+        $this->assertStringContainsString(rawurlencode('多端口 :30002'), $decoded);
+
+        $clash = $this->subscribe($user, 'clash')->getContent();
+
+        $this->assertStringContainsString('    port: 443', $clash);
+        $this->assertStringContainsString('    port: 30002', $clash);
+        $this->assertStringContainsString('"多端口 :30002"', $clash);
+    }
+
+    /* ------------------------------------------------------------------ */
     /* 按 User-Agent 自动识别格式 */
     /* ------------------------------------------------------------------ */
 

@@ -75,7 +75,7 @@ final class NodeConfigBuilder
             ],
             'inbounds' => [
                 $this->apiInbound(),
-                $this->nodeInbound($node, $users),
+                ...$this->nodeInbounds($node, $users),
             ],
             'outbounds' => [
                 ['protocol' => 'freedom', 'tag' => 'direct'],
@@ -109,6 +109,36 @@ final class NodeConfigBuilder
             'protocol' => 'dokodemo-door',
             'settings' => ['address' => '127.0.0.1'],
         ];
+    }
+
+    /**
+     * 每个监听端口一个 inbound。
+     *
+     * 外网 443/80 常常不可用（服务商封禁）或 NAT 只映射了某个高位端口，所以
+     * 一台节点可以同时听多个端口，订阅里每个端口一条线路，客户端哪条能通就用
+     * 哪条。tag 必须唯一，附加端口带 `-<port>` 后缀；账户列表完全一样——
+     * Xray 的按用户统计按 email 聚合，与 inbound 数量无关。
+     *
+     * @param  list<array{uuid:string,secret:string,email:string}>  $users
+     * @return list<array<string, mixed>>
+     */
+    private function nodeInbounds(Node $node, array $users): array
+    {
+        $primary = (int) $node->port;
+        $inbounds = [];
+
+        foreach ($node->listeningPorts() as $port) {
+            $inbound = $this->nodeInbound($node, $users);
+            $inbound['port'] = $port;
+
+            if ($port !== $primary) {
+                $inbound['tag'] = $inbound['tag'].'-'.$port;
+            }
+
+            $inbounds[] = $inbound;
+        }
+
+        return $inbounds;
     }
 
     /**

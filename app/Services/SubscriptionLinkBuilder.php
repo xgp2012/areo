@@ -20,22 +20,39 @@ class SubscriptionLinkBuilder
     public function nodes(User $user): Collection
     {
         return $this->eligibleNodes($user)
-            ->map(fn (Node $node) => [
-                'id' => $node->id,
-                'name' => $node->name,
-                'group' => $node->group,
-                'country_code' => $node->country_code,
-                'host' => $node->host,
-                'port' => $node->port,
-                'method' => $node->method,
-                'plugin' => $node->plugin,
-                // 客户端看到的是 ss:// 还是 vless://，取决于节点协议。
-                'protocol' => $node->protocol,
-                'scheme' => $node->linkScheme(),
-                'load' => (int) $node->load,
-                'health' => $node->health(),
-                'link' => $this->link($user, $node),
-            ]);
+            ->flatMap(fn (Node $node) => $this->endpoints($user, $node))
+            ->values();
+    }
+
+    /**
+     * 一个节点可能有多个监听端口：每个端口一条线路，客户端自己选能通的那条。
+     *
+     * 只有一个端口时名字保持原样（老订阅逐字节不变）；多端口时给名字加上
+     * `:对外端口` 后缀，否则 Clash / sing-box 里会重名、后一条盖掉前一条。
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function endpoints(User $user, Node $node): array
+    {
+        $multiple = $node->hasMultiplePorts();
+
+        return array_map(fn (array $pair): array => [
+            'id' => $node->id,
+            'name' => $multiple ? $node->name.' :'.$pair['public'] : $node->name,
+            'group' => $node->group,
+            'country_code' => $node->country_code,
+            'host' => $node->host,
+            // 客户端连的是对外端口（NAT 映射后），不是节点上的监听端口。
+            'port' => $pair['public'],
+            'method' => $node->method,
+            'plugin' => $node->plugin,
+            // 客户端看到的是 ss:// 还是 vless://，取决于节点协议。
+            'protocol' => $node->protocol,
+            'scheme' => $node->linkScheme(),
+            'load' => (int) $node->load,
+            'health' => $node->health(),
+            'link' => $this->link($user, $node, $pair['public'], $multiple ? $node->name.' :'.$pair['public'] : $node->name),
+        ], $node->endpointPairs());
     }
 
     /**
@@ -91,10 +108,10 @@ class SubscriptionLinkBuilder
      * REALITY client needs the public key, the short id and the SNI to make
      * its handshake look like a visit to that site.
      */
-    public function link(User $user, Node $node): string
+    public function link(User $user, Node $node, ?int $publicPort = null, ?string $displayName = null): string
     {
         return match ($node->protocol) {
-            NodeProtocol::VLESS_REALITY => $this->vlessLink($user, $node, [
+            NodeProtocol::VLESS_REALITY => $this->vlessLink($user, $node, $publicPort, $displayName, [
                 'encryption' => 'none',
                 'security' => 'reality',
                 'sni' => $node->primaryServerName(),
@@ -106,18 +123,18 @@ class SubscriptionLinkBuilder
                 'type' => 'tcp',
                 'flow' => 'xtls-rprx-vision',
             ]),
-            NodeProtocol::VLESS_WS => $this->vlessLink($user, $node, [
+            NodeProtocol::VLESS_WS => $this->vlessLink($user, $node, $publicPort, $displayName, [
                 'encryption' => 'none',
                 // No TLS on the node itself: whatever fronts it terminates TLS.
                 'security' => 'none',
                 'type' => 'ws',
                 'path' => (string) ($node->ws_path ?: '/aero'),
             ]),
-            default => $this->shadowsocksLink($user, $node),
+            default => $this->shadowsocksLink($user, $node, $publicPort, $displayName),
         };
     }
 
-    private function shadowsocksLink(User $user, Node $node): string
+    private function shadowsocksLink(User $user, Node $node, ?int $publicPort = null, ?string $displayName = null): string
     {
         $credentials = base64_encode($node->method.':'.$user->secret);
         $credentials = rtrim(strtr($credentials, '+/', '-_'), '=');
@@ -126,23 +143,23 @@ class SubscriptionLinkBuilder
             'ss://%s@%s:%d#%s',
             $credentials,
             $node->host,
-            $node->publicPort(),
-            rawurlencode($node->name),
+            $publicPort ?? $node->publicPort(),
+            rawurlencode($displayName ?? $node->name),
         );
     }
 
     /**
      * @param  array<string, string>  $params
      */
-    private function vlessLink(User $user, Node $node, array $params): string
+    private function vlessLink(User $user, Node $node, ?int $publicPort, ?string $displayName, array $params): string
     {
         return sprintf(
             'vless://%s@%s:%d?%s#%s',
             (string) $user->uuid,
             $node->host,
-            $node->publicPort(),
+            $publicPort ?? $node->publicPort(),
             http_build_query($params, '', '&', PHP_QUERY_RFC3986),
-            rawurlencode((string) $node->name),
+            rawurlencode($displayName ?? (string) $node->name),
         );
     }
 

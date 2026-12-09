@@ -138,4 +138,26 @@ class SingBoxConfigBuilderTest extends TestCase
 
         $this->assertSame(['server' => 'example.com', 'server_port' => 443], $inbound['tls']['reality']['handshake']);
     }
+
+    /** 多端口：每个端口一个 inbound，统计声明要把所有 tag 都列上。 */
+    public function test_each_extra_port_gets_its_own_inbound_and_stats_entry(): void
+    {
+        $node = $this->node([
+            'port' => 443,
+            'extra_ports' => [['port' => 8443, 'public' => 30002], ['port' => 2053]],
+        ]);
+
+        $config = (new SingBoxConfigBuilder)->build($node, [
+            ['uuid' => 'u1', 'secret' => 's1', 'email' => 'u1'],
+        ]);
+
+        $this->assertSame([443, 2053, 8443], array_column($config['inbounds'], 'listen_port'));
+        $this->assertSame(['ss-in', 'ss-in-2053', 'ss-in-8443'], array_column($config['inbounds'], 'tag'));
+
+        // 少列一个 tag，那个端口上的流量就不进统计。
+        $this->assertSame(
+            ['ss-in', 'ss-in-2053', 'ss-in-8443'],
+            $config['experimental']['v2ray_api']['stats']['inbounds'],
+        );
+    }
 }

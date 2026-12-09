@@ -32,6 +32,8 @@ class Node extends Model
         'port',
         // NAT 映射时客户端该连的端口；留空表示与 `port` 相同。
         'public_port',
+        // 附加监听端口：一个节点可以同时听多个端口（JSON 数组）。
+        'extra_ports',
         'method',
         'protocol',
         // 服务端实现（xray / singbox）。客户端看不见，所以换内核不用换客户端。
@@ -72,6 +74,7 @@ class Node extends Model
         'is_active' => 'boolean',
         'port' => 'integer',
         'public_port' => 'integer',
+        'extra_ports' => 'array',
         'rate' => 'integer',
         'load' => 'integer',
         'traffic_cap_gb' => 'integer',
@@ -336,6 +339,73 @@ class Node extends Model
     public function hasMappedPort(): bool
     {
         return $this->publicPort() !== (int) $this->port;
+    }
+
+    /**
+     * 附加监听端口（规范化后）。
+     *
+     * 只认 1–65535、去掉与主端口重复的、按端口去重。兼容两种写法：
+     * 带外网端口的 `{"port":8443,"public":30002}`，以及裸数字 `8443`。
+     *
+     * @return list<array{port:int, public:?int}>
+     */
+    public function extraPortList(): array
+    {
+        $raw = $this->extra_ports;
+
+        if (! is_array($raw)) {
+            return [];
+        }
+
+        $list = [];
+
+        foreach ($raw as $item) {
+            $port = is_array($item) ? (int) ($item['port'] ?? 0) : (int) $item;
+
+            if ($port < 1 || $port > 65535 || $port === (int) $this->port) {
+                continue;
+            }
+
+            $public = is_array($item) && (int) ($item['public'] ?? 0) > 0
+                ? (int) $item['public']
+                : null;
+
+            $list[$port] = ['port' => $port, 'public' => $public];
+        }
+
+        ksort($list);
+
+        return array_values($list);
+    }
+
+    /**
+     * 这个节点对外提供的全部端点：主端口在前，附加端口按端口号升序。
+     *
+     * `port` 是节点上的监听端口，`public` 是客户端该连的端口（NAT 时不同）。
+     *
+     * @return list<array{port:int, public:int}>
+     */
+    public function endpointPairs(): array
+    {
+        $pairs = [['port' => (int) $this->port, 'public' => $this->publicPort()]];
+
+        foreach ($this->extraPortList() as $extra) {
+            $pairs[] = ['port' => $extra['port'], 'public' => $extra['public'] ?? $extra['port']];
+        }
+
+        return $pairs;
+    }
+
+    /** @return list<int> */
+    public function listeningPorts(): array
+    {
+        return array_map(static fn (array $pair): int => $pair['port'], $this->endpointPairs());
+    }
+
+    /** 订阅里是否需要给端口加后缀（只有一个端口时保持原样）。 */
+    public function hasMultiplePorts(): bool
+    {
+        return count($this->endpointPairs()) > 1;
     }
 
     /** Colour-coded health used in the UI. */

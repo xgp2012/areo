@@ -83,6 +83,7 @@ const blank = () => ({
     port: 8388,
     // NAT 映射时客户端要连的端口；留空表示与 port 相同。
     public_port: '',
+    extra_ports: '',
     protocol: 'shadowsocks',
     kernel: 'xray',
     method: 'aes-256-gcm',
@@ -165,6 +166,7 @@ const openEdit = (node) => {
         host: node.host ?? '',
         port: node.port ?? 8388,
         public_port: node.public_port ?? '',
+        extra_ports: node.extra_ports ?? '',
         protocol: normalizeProtocol(node.protocol),
         kernel: node.kernel ?? 'xray',
         method: METHODS.includes(node.method) ? node.method : (node.method || METHODS[0]),
@@ -930,6 +932,25 @@ const seenLabel = (node) => {
                             <p class="field-hint">
                                 NAT 映射时填外网端口（例如外网 30001 → 内网 8443）。订阅链接与延迟探测都用它；
                                 「端口」始终是节点上 Xray 的监听端口。
+                            </p>
+                        </div>
+
+                        <div class="field">
+                            <label for="node-extra-ports" class="field-label">附加端口</label>
+                            <input
+                                id="node-extra-ports"
+                                v-model="form.extra_ports"
+                                type="text"
+                                class="input mono-input"
+                                maxlength="255"
+                                placeholder="8443, 9000:30000"
+                                spellcheck="false"
+                                :aria-invalid="!!form.errors.extra_ports"
+                            />
+                            <p v-if="form.errors.extra_ports" class="field-error">{{ form.errors.extra_ports }}</p>
+                            <p class="field-hint">
+                                外网 443/80 不可用、或 NAT 只给了某个高位端口时用：同一台节点多听几个端口，
+                                订阅里每个端口一条线路，客户端哪条能通就用哪条。写法 `监听端口` 或 `监听端口:对外端口`，逗号分隔。
                             </p>
                         </div>
 

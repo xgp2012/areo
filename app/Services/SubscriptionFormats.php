@@ -78,7 +78,7 @@ final class SubscriptionFormats
             $lines[] = 'proxies:';
 
             foreach ($entries as $entry) {
-                array_push($lines, ...$this->clashProxy($user, $entry['tag'], $entry['node']));
+                array_push($lines, ...$this->clashProxy($user, $entry['tag'], $entry['node'], $entry['port']));
             }
         }
 
@@ -104,24 +104,24 @@ final class SubscriptionFormats
      *
      * @return list<string>
      */
-    private function clashProxy(User $user, string $tag, Node $node): array
+    private function clashProxy(User $user, string $tag, Node $node, int $port): array
     {
         $lines = ['  - name: '.$this->scalar($tag)];
 
         return array_merge($lines, match ($node->protocol) {
-            NodeProtocol::VLESS_REALITY => $this->clashReality($user, $node),
-            NodeProtocol::VLESS_WS => $this->clashWebSocket($user, $node),
-            default => $this->clashShadowsocks($user, $node),
+            NodeProtocol::VLESS_REALITY => $this->clashReality($user, $node, $port),
+            NodeProtocol::VLESS_WS => $this->clashWebSocket($user, $node, $port),
+            default => $this->clashShadowsocks($user, $node, $port),
         });
     }
 
     /** @return list<string> */
-    private function clashShadowsocks(User $user, Node $node): array
+    private function clashShadowsocks(User $user, Node $node, int $port): array
     {
         return [
             '    type: ss',
             '    server: '.$this->scalar((string) $node->host),
-            '    port: '.$node->publicPort(),
+            '    port: '.$port,
             '    cipher: '.$this->scalar((string) ($node->method ?: self::DEFAULT_METHOD)),
             '    password: '.$this->scalar((string) $user->secret),
             '    udp: true',
@@ -134,12 +134,12 @@ final class SubscriptionFormats
      *
      * @return list<string>
      */
-    private function clashReality(User $user, Node $node): array
+    private function clashReality(User $user, Node $node, int $port): array
     {
         return [
             '    type: vless',
             '    server: '.$this->scalar((string) $node->host),
-            '    port: '.$node->publicPort(),
+            '    port: '.$port,
             '    uuid: '.$this->scalar((string) $user->uuid),
             '    network: tcp',
             '    tls: true',
@@ -160,12 +160,12 @@ final class SubscriptionFormats
      *
      * @return list<string>
      */
-    private function clashWebSocket(User $user, Node $node): array
+    private function clashWebSocket(User $user, Node $node, int $port): array
     {
         return [
             '    type: vless',
             '    server: '.$this->scalar((string) $node->host),
-            '    port: '.$node->publicPort(),
+            '    port: '.$port,
             '    uuid: '.$this->scalar((string) $user->uuid),
             '    network: ws',
             '    udp: false',
@@ -187,7 +187,7 @@ final class SubscriptionFormats
         $tags = [];
 
         foreach ($entries as $entry) {
-            $outbounds[] = $this->outbound($user, $entry['tag'], $entry['node']);
+            $outbounds[] = $this->outbound($user, $entry['tag'], $entry['node'], $entry['port']);
             $tags[] = $entry['tag'];
         }
 
@@ -218,14 +218,14 @@ final class SubscriptionFormats
     /**
      * @return array<string, mixed>
      */
-    private function outbound(User $user, string $tag, Node $node): array
+    private function outbound(User $user, string $tag, Node $node, int $port): array
     {
         return match ($node->protocol) {
             NodeProtocol::VLESS_REALITY => [
                 'type' => 'vless',
                 'tag' => $tag,
                 'server' => (string) $node->host,
-                'server_port' => $node->publicPort(),
+                'server_port' => $port,
                 'uuid' => (string) $user->uuid,
                 'flow' => 'xtls-rprx-vision',
                 'tls' => [
@@ -243,7 +243,7 @@ final class SubscriptionFormats
                 'type' => 'vless',
                 'tag' => $tag,
                 'server' => (string) $node->host,
-                'server_port' => $node->publicPort(),
+                'server_port' => $port,
                 'uuid' => (string) $user->uuid,
                 // 没有 tls 块：TLS 由前置的 CDN / 反代终止。
                 'transport' => ['type' => 'ws', 'path' => $this->wsPath($node)],
@@ -252,7 +252,7 @@ final class SubscriptionFormats
                 'type' => 'shadowsocks',
                 'tag' => $tag,
                 'server' => (string) $node->host,
-                'server_port' => $node->publicPort(),
+                'server_port' => $port,
                 'method' => (string) ($node->method ?: self::DEFAULT_METHOD),
                 'password' => (string) $user->secret,
             ],
@@ -294,16 +294,22 @@ final class SubscriptionFormats
                 $base = '节点 #'.$node->id;
             }
 
-            $tag = $base;
-            $suffix = 1;
+            $multiple = $node->hasMultiplePorts();
 
-            while (isset($used[$tag])) {
-                $suffix++;
-                $tag = $base.' #'.$suffix;
+            foreach ($node->endpointPairs() as $pair) {
+                // 多端口时名字带上对外端口：Clash / sing-box 靠 name 互相引用，
+                // 重名会让后一条盖掉前一条，选择组里于是只剩一个入口。
+                $tag = $multiple ? $base.' :'.$pair['public'] : $base;
+                $suffix = 1;
+
+                while (isset($used[$tag])) {
+                    $suffix++;
+                    $tag = $base.' #'.$suffix;
+                }
+
+                $used[$tag] = true;
+                $entries[] = ['tag' => $tag, 'node' => $node, 'port' => $pair['public']];
             }
-
-            $used[$tag] = true;
-            $entries[] = ['tag' => $tag, 'node' => $node];
         }
 
         return $entries;
